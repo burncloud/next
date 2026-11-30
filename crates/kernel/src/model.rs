@@ -29,5 +29,11 @@ pub struct CreditId(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModelId(pub String);
 
+/// 渠道标识。
+///
+/// 只有名字。不含上游地址、密钥或其它下游凭证。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChannelId(pub String);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UnixMillis(pub u64);
