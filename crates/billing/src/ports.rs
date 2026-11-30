@@ -1,7 +1,13 @@
-use kernel::model::{AccountId, CreditId, Currency, KeyId, Money, RequestId, UnixMillis};
+use kernel::model::{
+    AccountId, ChannelId, CreditId, Currency, KeyId, ModelId, Money, PlatformId, RequestId,
+    UnixMillis,
+};
 
-use crate::errors::{FundingError, WalletError};
-use crate::model::{Credited, Entry, HoldId, KeyCap, Opened, PendingHold};
+use crate::errors::{FundingError, PriceVersionError, WalletError};
+use crate::model::{
+    Credited, DiscountScope, DiscountVersion, Entry, HoldId, KeyCap, OfficialPriceVersion, Opened,
+    PendingHold, SellingPriceVersion,
+};
 
 pub trait Pricing {
     type Usage;
@@ -133,4 +139,70 @@ pub trait Funding {
         credit: &CreditId,
         amount: Money,
     ) -> impl core::future::Future<Output = Result<Credited, FundingError<Self::Error>>> + Send;
+}
+
+/// 官网价、渠道折扣、售价的版本存储。只插入，不改已有行，也没有删除。
+///
+/// 查询键：官网价是（平台，官网模型），折扣是（渠道，`DiscountScope`），售价是（渠道，模型）。给定查询键和时刻，返回 `effective_at` 小于或等于该时刻、且生效时间最晚的一条。同一查询键、同一 `effective_at` 不能再插入。查不到时不回退到其他平台、渠道或模型。
+pub trait PriceVersions {
+    /// 存储失败的细节。业务拒绝走 `PriceVersionError::Rejected`。
+    type Error;
+
+    /// # Errors
+    ///
+    /// 同一平台、同一官网模型、同一 `effective_at` 已有版本时返回 `PriceVersionRejection::DuplicateEffectiveAt`。存储失败时返回 `PriceVersionError::Storage`。
+    fn insert_official(
+        &self,
+        version: OfficialPriceVersion,
+    ) -> impl core::future::Future<Output = Result<(), PriceVersionError<Self::Error>>> + Send;
+
+    /// # Errors
+    ///
+    /// 没有当时生效的官网价时返回 `PriceVersionRejection::NoEffectiveVersion`。存储失败时返回 `PriceVersionError::Storage`。
+    fn official_at(
+        &self,
+        platform: &PlatformId,
+        model: &ModelId,
+        at: UnixMillis,
+    ) -> impl core::future::Future<
+        Output = Result<OfficialPriceVersion, PriceVersionError<Self::Error>>,
+    > + Send;
+
+    /// # Errors
+    ///
+    /// 同一渠道、同一 `DiscountScope`、同一 `effective_at` 已有版本时返回 `PriceVersionRejection::DuplicateEffectiveAt`。存储失败时返回 `PriceVersionError::Storage`。
+    fn insert_discount(
+        &self,
+        version: DiscountVersion,
+    ) -> impl core::future::Future<Output = Result<(), PriceVersionError<Self::Error>>> + Send;
+
+    /// # Errors
+    ///
+    /// 没有当时生效的折扣时返回 `PriceVersionRejection::NoEffectiveVersion`。存储失败时返回 `PriceVersionError::Storage`。
+    fn discount_at(
+        &self,
+        channel: &ChannelId,
+        scope: &DiscountScope,
+        at: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<DiscountVersion, PriceVersionError<Self::Error>>> + Send;
+
+    /// # Errors
+    ///
+    /// 同一渠道、同一模型、同一 `effective_at` 已有版本时返回 `PriceVersionRejection::DuplicateEffectiveAt`。存储失败时返回 `PriceVersionError::Storage`。
+    fn insert_selling(
+        &self,
+        version: SellingPriceVersion,
+    ) -> impl core::future::Future<Output = Result<(), PriceVersionError<Self::Error>>> + Send;
+
+    /// # Errors
+    ///
+    /// 没有当时生效的售价时返回 `PriceVersionRejection::NoEffectiveVersion`。存储失败时返回 `PriceVersionError::Storage`。
+    fn selling_at(
+        &self,
+        channel: &ChannelId,
+        model: &ModelId,
+        at: UnixMillis,
+    ) -> impl core::future::Future<
+        Output = Result<SellingPriceVersion, PriceVersionError<Self::Error>>,
+    > + Send;
 }

@@ -3,14 +3,21 @@ use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
-use kernel::model::{AccountId, CreditId, Currency, KeyId, ModelId, Money, RequestId, UnixMillis};
-
-use billing::errors::{BillingRejection, FundingError, FundingRejection, WalletError};
-use billing::model::{
-    Credited, Direction, Entry, EntryRef, HoldId, KeyCap, LedgerAccount, ModelUsage, Opened,
-    PendingHold, TokenUsage,
+use kernel::model::{
+    AccountId, ChannelId, CreditId, Currency, KeyId, ModelId, Money, PlatformId, RequestId,
+    UnixMillis,
 };
-use billing::ports::{Funding, Ledger, Pricing, Wallet};
+
+use billing::errors::{
+    BillingRejection, FundingError, FundingRejection, PriceVersionError, PriceVersionRejection,
+    WalletError,
+};
+use billing::model::{
+    Credited, Direction, DiscountScope, DiscountVersion, Entry, EntryRef, HoldId, KeyCap,
+    LedgerAccount, ModelUsage, OfficialPriceVersion, OfficialPriceVersionId, Opened, PendingHold,
+    SellingPriceVersion, TokenPrices, TokenUsage, VersionOrigin,
+};
+use billing::ports::{Funding, Ledger, PriceVersions, Pricing, Wallet};
 
 struct Stub;
 
@@ -569,4 +576,200 @@ fn credit_and_request_references_never_collide() {
     assert_eq!(reference_code(&request), 0);
     assert_eq!(reference_code(&credit), 1);
     assert_ne!(request, credit);
+}
+
+fn missing<T>() -> Result<T, PriceVersionError<()>> {
+    Err(PriceVersionError::Rejected(
+        PriceVersionRejection::NoEffectiveVersion,
+    ))
+}
+
+fn duplicate<T>() -> Result<T, PriceVersionError<()>> {
+    Err(PriceVersionError::Rejected(
+        PriceVersionRejection::DuplicateEffectiveAt,
+    ))
+}
+
+fn price_code(reason: PriceVersionRejection) -> u8 {
+    match reason {
+        PriceVersionRejection::NoEffectiveVersion => 0,
+        PriceVersionRejection::DuplicateEffectiveAt => 1,
+    }
+}
+
+fn token_prices(input: u64, cached: u64, output: u64) -> TokenPrices {
+    TokenPrices {
+        input: usd(input),
+        cached_input: usd(cached),
+        output: usd(output),
+    }
+}
+
+fn official(id: &str, at: u64, amount: u64) -> OfficialPriceVersion {
+    OfficialPriceVersion {
+        id: OfficialPriceVersionId(String::from(id)),
+        platform: PlatformId(String::from("openai")),
+        model: ModelId(String::from("gpt-4o-mini")),
+        prices: token_prices(amount, amount, amount),
+        effective_at: UnixMillis(at),
+        origin: VersionOrigin(String::from("page")),
+    }
+}
+
+fn insert_row<T, F>(rows: &RefCell<Vec<T>>, row: T, clashes: F) -> Result<(), PriceVersionError<()>>
+where
+    F: Fn(&T, &T) -> bool,
+{
+    let mut stored = rows.borrow_mut();
+    if stored.iter().any(|existing| clashes(existing, &row)) {
+        duplicate()
+    } else {
+        stored.push(row);
+        Ok(())
+    }
+}
+
+fn latest<T, M, E>(
+    rows: &RefCell<Vec<T>>,
+    at: UnixMillis,
+    matches: M,
+    effective_at: E,
+) -> Result<T, PriceVersionError<()>>
+where
+    T: Clone,
+    M: Fn(&T) -> bool,
+    E: Fn(&T) -> UnixMillis,
+{
+    let stored = rows.borrow();
+    stored
+        .iter()
+        .filter(|row| matches(row) && effective_at(row) <= at)
+        .max_by_key(|row| effective_at(row))
+        .cloned()
+        .ok_or(PriceVersionError::Rejected(
+            PriceVersionRejection::NoEffectiveVersion,
+        ))
+}
+
+#[derive(Default)]
+struct Versions {
+    official: RefCell<Vec<OfficialPriceVersion>>,
+    discount: RefCell<Vec<DiscountVersion>>,
+    selling: RefCell<Vec<SellingPriceVersion>>,
+}
+
+macro_rules! version_pair {
+    (
+        $insert:ident,
+        $query:ident,
+        $ty:ty,
+        $field:ident,
+        $a:ident: $ta:ty,
+        $b:ident: $tb:ty,
+        $fa:ident,
+        $fb:ident
+    ) => {
+        fn $insert(
+            &self,
+            version: $ty,
+        ) -> impl Future<Output = Result<(), PriceVersionError<Self::Error>>> + Send {
+            core::future::ready(insert_row(&self.$field, version, |left, right| {
+                left.$fa == right.$fa
+                    && left.$fb == right.$fb
+                    && left.effective_at == right.effective_at
+            }))
+        }
+
+        fn $query(
+            &self,
+            $a: &$ta,
+            $b: &$tb,
+            at: UnixMillis,
+        ) -> impl Future<Output = Result<$ty, PriceVersionError<Self::Error>>> + Send {
+            core::future::ready(latest(
+                &self.$field,
+                at,
+                |row| row.$fa == *$a && row.$fb == *$b,
+                |row| row.effective_at,
+            ))
+        }
+    };
+}
+
+impl PriceVersions for Versions {
+    type Error = ();
+
+    version_pair!(insert_official, official_at, OfficialPriceVersion, official, platform: PlatformId, model: ModelId, platform, model);
+    version_pair!(insert_discount, discount_at, DiscountVersion, discount, channel: ChannelId, scope: DiscountScope, channel, scope);
+    version_pair!(insert_selling, selling_at, SellingPriceVersion, selling, channel: ChannelId, model: ModelId, channel, model);
+}
+
+fn playback<T, Fut, Q>(query: &Q, steps: &[(u64, Result<T, PriceVersionError<()>>)])
+where
+    T: Clone + PartialEq + core::fmt::Debug,
+    Fut: Future<Output = Result<T, PriceVersionError<()>>> + Send,
+    Q: Fn(UnixMillis) -> Fut,
+{
+    for step in steps {
+        ready(query(UnixMillis(step.0)), step.1.clone());
+    }
+}
+
+fn assert_versions<T, Ins, InFut, Q, QFut>(insert: &Ins, query: &Q, early: T, later: T, clash: T)
+where
+    T: Clone + PartialEq + core::fmt::Debug,
+    Ins: Fn(T) -> InFut,
+    InFut: Future<Output = Result<(), PriceVersionError<()>>> + Send,
+    Q: Fn(UnixMillis) -> QFut,
+    QFut: Future<Output = Result<T, PriceVersionError<()>>> + Send,
+{
+    ready(insert(early.clone()), Ok(()));
+    playback(
+        query,
+        &[
+            (99, missing()),
+            (100, Ok(early.clone())),
+            (150, Ok(early.clone())),
+        ],
+    );
+    ready(insert(later.clone()), Ok(()));
+    playback(
+        query,
+        &[
+            (150, Ok(early)),
+            (200, Ok(later.clone())),
+            (250, Ok(later.clone())),
+        ],
+    );
+    ready(insert(clash), duplicate());
+    playback(query, &[(250, Ok(later))]);
+}
+
+#[test]
+fn price_versions_follow_effective_time() {
+    let store = Versions::default();
+    let early = official("o1", 100, 10);
+    let later = official("o2", 200, 20);
+    let mut clash = later.clone();
+    clash.id = OfficialPriceVersionId(String::from("o3"));
+    clash.prices = token_prices(3, 3, 3);
+    let platform = early.platform.clone();
+    let model = early.model.clone();
+    assert_versions(
+        &|version| store.insert_official(version),
+        &|at| store.official_at(&platform, &model, at),
+        early,
+        later,
+        clash,
+    );
+    ready(
+        store.official_at(&PlatformId(String::from("OpenAI")), &model, UnixMillis(250)),
+        missing(),
+    );
+    assert_eq!(price_code(PriceVersionRejection::NoEffectiveVersion), 0);
+    assert_eq!(price_code(PriceVersionRejection::DuplicateEffectiveAt), 1);
+    assert!(matches!(
+        PriceVersionError::<()>::Storage(()),
+        PriceVersionError::Storage(())
+    ));
 }
