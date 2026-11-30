@@ -2,12 +2,11 @@ use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use identity::errors::{KeyLifecycleError, KeyLifecycleRejection};
 use identity::model::{
-    Admission, IssuedKey, KeyHash, KeyLimit, KeyPlaintext, KeyPrefix, Principal, RequestsPerMinute,
-    StoredKey,
+    Admission, IssuedKey, KeyLimit, KeyPlaintext, KeyPrefix, Principal, RequestsPerMinute,
 };
 use identity::ports::{ApiKeys, KeyLifecycle, RateLimiter};
 use kernel::model::{AccountId, KeyId, UnixMillis};
@@ -133,28 +132,41 @@ enum Activity {
     Revoked,
 }
 
+struct Record {
+    key: KeyId,
+    plaintext: String,
+    activity: Activity,
+}
+
 struct Lifecycle {
-    activity: Cell<Option<Activity>>,
+    next: Cell<u32>,
+    records: RefCell<Vec<Record>>,
 }
 
 fn lifecycle() -> Lifecycle {
     Lifecycle {
-        activity: Cell::new(None),
+        next: Cell::new(0),
+        records: RefCell::new(Vec::new()),
     }
 }
 
-fn issued_key() -> IssuedKey {
+fn issued_for(id: u32) -> IssuedKey {
+    let plaintext = if id == 1 {
+        String::from("k")
+    } else {
+        format!("k{id}")
+    };
     IssuedKey {
-        key: KeyId(String::from("1")),
-        plaintext: KeyPlaintext(String::from("k")),
+        key: KeyId(id.to_string()),
+        plaintext: KeyPlaintext(plaintext),
         prefix: KeyPrefix(String::from("p")),
     }
 }
 
-fn principal() -> Principal {
+fn principal_for(id: u32) -> Principal {
     Principal {
         account: AccountId(String::from("a")),
-        key: KeyId(String::from("1")),
+        key: KeyId(id.to_string()),
     }
 }
 
@@ -179,24 +191,34 @@ impl Lifecycle {
         if account.0 != "a" {
             return Err(denial(KeyLifecycleRejection::AccountUnavailable));
         }
-        self.activity.set(Some(Activity::Active));
-        Ok(issued_key())
+        let Some(id) = self.next.get().checked_add(1) else {
+            return Err(KeyLifecycleError::Storage(()));
+        };
+        self.next.set(id);
+        let issued = issued_for(id);
+        let Ok(mut records) = self.records.try_borrow_mut() else {
+            return Err(KeyLifecycleError::Storage(()));
+        };
+        records.push(Record {
+            key: issued.key.clone(),
+            plaintext: issued.plaintext.0.clone(),
+            activity: Activity::Active,
+        });
+        Ok(issued)
     }
 
     fn transition(&self, key: &KeyId, next: Activity) -> Result<(), KeyLifecycleError<()>> {
-        if key.0 != "1" {
+        let Ok(mut records) = self.records.try_borrow_mut() else {
+            return Err(KeyLifecycleError::Storage(()));
+        };
+        let Some(record) = records.iter_mut().find(|record| record.key == *key) else {
             return Err(denial(KeyLifecycleRejection::UnknownKey));
+        };
+        if record.activity != Activity::Active {
+            return Err(denial(KeyLifecycleRejection::AlreadyInactive));
         }
-        match self.activity.get() {
-            Some(Activity::Active) => {
-                self.activity.set(Some(next));
-                Ok(())
-            }
-            Some(Activity::Disabled | Activity::Revoked) => {
-                Err(denial(KeyLifecycleRejection::AlreadyInactive))
-            }
-            None => Err(denial(KeyLifecycleRejection::UnknownKey)),
-        }
+        record.activity = next;
+        Ok(())
     }
 }
 
@@ -207,19 +229,41 @@ impl ApiKeys for Lifecycle {
         &self,
         key: &str,
     ) -> impl Future<Output = Result<Option<Principal>, Self::Error>> + Send {
-        let found = (key == "k" && self.activity.get() == Some(Activity::Active)).then(principal);
-        core::future::ready(Ok(found))
+        let result = match self.records.try_borrow() {
+            Ok(records) => {
+                let found = records.iter().find_map(|record| {
+                    (record.plaintext == key && record.activity == Activity::Active).then(|| {
+                        Principal {
+                            account: AccountId(String::from("a")),
+                            key: record.key.clone(),
+                        }
+                    })
+                });
+                Ok(found)
+            }
+            Err(_) => Err(()),
+        };
+        core::future::ready(result)
     }
 
     fn limit(
         &self,
         key: &KeyId,
     ) -> impl Future<Output = Result<Option<KeyLimit>, Self::Error>> + Send {
-        let limit = (key.0 == "1" && self.activity.get().is_some()).then_some(KeyLimit {
-            spend: None,
-            requests_per_minute: None,
-        });
-        core::future::ready(Ok(limit))
+        let result = match self.records.try_borrow() {
+            Ok(records) => {
+                let limit = records
+                    .iter()
+                    .any(|record| record.key == *key)
+                    .then_some(KeyLimit {
+                        spend: None,
+                        requests_per_minute: None,
+                    });
+                Ok(limit)
+            }
+            Err(_) => Err(()),
+        };
+        core::future::ready(result)
     }
 }
 
@@ -250,14 +294,14 @@ impl KeyLifecycle for Lifecycle {
 
 #[test]
 fn issue_returns_key_and_plaintext() {
-    assert_eq!(take(lifecycle().issue(&account())), Ok(issued_key()));
+    assert!(take(lifecycle().issue(&account())) == Ok(issued_for(1)));
 }
 
 #[test]
 fn revoke_then_authenticate_is_none() {
     let keys = lifecycle();
-    assert_eq!(take(keys.issue(&account())), Ok(issued_key()));
-    assert_eq!(take(keys.authenticate("k")), Ok(Some(principal())));
+    assert!(take(keys.issue(&account())) == Ok(issued_for(1)));
+    assert_eq!(take(keys.authenticate("k")), Ok(Some(principal_for(1))));
     assert_eq!(take(keys.revoke(&key_id())), Ok(()));
     assert_eq!(take(keys.authenticate("k")), Ok(None));
 }
@@ -265,8 +309,8 @@ fn revoke_then_authenticate_is_none() {
 #[test]
 fn disable_then_authenticate_is_none() {
     let keys = lifecycle();
-    assert_eq!(take(keys.issue(&account())), Ok(issued_key()));
-    assert_eq!(take(keys.authenticate("k")), Ok(Some(principal())));
+    assert!(take(keys.issue(&account())) == Ok(issued_for(1)));
+    assert_eq!(take(keys.authenticate("k")), Ok(Some(principal_for(1))));
     assert_eq!(take(keys.disable(&key_id())), Ok(()));
     assert_eq!(take(keys.authenticate("k")), Ok(None));
 }
@@ -274,9 +318,8 @@ fn disable_then_authenticate_is_none() {
 #[test]
 fn unknown_account_cannot_issue() {
     let missing = AccountId(String::from("x"));
-    assert_eq!(
-        take(lifecycle().issue(&missing)),
-        Err(denial(KeyLifecycleRejection::AccountUnavailable))
+    assert!(
+        take(lifecycle().issue(&missing)) == Err(denial(KeyLifecycleRejection::AccountUnavailable))
     );
 }
 
@@ -297,7 +340,7 @@ fn missing_key_is_rejected() {
 #[test]
 fn repeat_revoke_or_disable_is_rejected() {
     let revoked = lifecycle();
-    assert_eq!(take(revoked.issue(&account())), Ok(issued_key()));
+    assert!(take(revoked.issue(&account())) == Ok(issued_for(1)));
     assert_eq!(take(revoked.revoke(&key_id())), Ok(()));
     assert_eq!(
         take(revoked.revoke(&key_id())),
@@ -308,7 +351,7 @@ fn repeat_revoke_or_disable_is_rejected() {
         Err(denial(KeyLifecycleRejection::AlreadyInactive))
     );
     let disabled = lifecycle();
-    assert_eq!(take(disabled.issue(&account())), Ok(issued_key()));
+    assert!(take(disabled.issue(&account())) == Ok(issued_for(1)));
     assert_eq!(take(disabled.disable(&key_id())), Ok(()));
     assert_eq!(
         take(disabled.disable(&key_id())),
@@ -321,11 +364,15 @@ fn repeat_revoke_or_disable_is_rejected() {
 }
 
 #[test]
-fn stored_key_has_hash_not_plaintext() {
-    let stored = StoredKey {
-        key: KeyId(String::from("1")),
-        hash: KeyHash(String::from("h")),
-        prefix: KeyPrefix(String::from("p")),
-    };
-    assert_eq!(stored.hash.0, "h");
+fn reissue_keeps_revoked_key_dead() {
+    let keys = lifecycle();
+    assert!(take(keys.issue(&account())) == Ok(issued_for(1)));
+    assert_eq!(take(keys.revoke(&key_id())), Ok(()));
+    assert!(take(keys.issue(&account())) == Ok(issued_for(2)));
+    assert_eq!(
+        take(keys.revoke(&key_id())),
+        Err(denial(KeyLifecycleRejection::AlreadyInactive))
+    );
+    assert_eq!(take(keys.authenticate("k")), Ok(None));
+    assert_eq!(take(keys.authenticate("k2")), Ok(Some(principal_for(2))));
 }

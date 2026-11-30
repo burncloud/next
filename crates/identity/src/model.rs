@@ -34,8 +34,8 @@ pub struct Principal {
     pub key: KeyId,
 }
 
-/// 完整密钥明文。只出现在 `IssuedKey` 里，调用方只有这一次能看到它。
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// 完整密钥明文。只出现在 `IssuedKey` 里，调用方只有这一次能看到它。故意不实现 `Debug`，防止明文进日志。
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyPlaintext(pub String);
 
 /// 展示用前缀，不是完整密钥。
@@ -46,8 +46,8 @@ pub struct KeyPrefix(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KeyHash(pub String);
 
-/// 发 key 的一次性结果。完整明文只在 `plaintext` 里出现这一次。
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// 发 key 的一次性结果。完整明文只在 `plaintext` 里出现这一次。故意不实现 `Debug`，防止明文进日志。
+#[derive(Clone, PartialEq, Eq)]
 pub struct IssuedKey {
     pub key: KeyId,
     pub plaintext: KeyPlaintext,
