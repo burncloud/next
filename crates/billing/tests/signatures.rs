@@ -13,9 +13,10 @@ use billing::errors::{
     WalletError,
 };
 use billing::model::{
-    Credited, Direction, DiscountScope, DiscountVersion, Entry, EntryRef, HoldId, KeyCap,
-    LedgerAccount, ModelUsage, OfficialPriceVersion, OfficialPriceVersionId, Opened, PendingHold,
-    SellingPriceVersion, TokenPrices, TokenUsage, VersionOrigin,
+    Credited, Direction, DiscountRatio, DiscountScope, DiscountVersion, DiscountVersionId, Entry,
+    EntryRef, HoldId, KeyCap, LedgerAccount, ModelUsage, OfficialPriceVersion,
+    OfficialPriceVersionId, Opened, PendingHold, SellingPriceVersion, SellingPriceVersionId,
+    TokenPrices, TokenUsage, VersionOrigin,
 };
 use billing::ports::{Funding, Ledger, PriceVersions, Pricing, Wallet};
 
@@ -772,4 +773,90 @@ fn price_versions_follow_effective_time() {
         PriceVersionError::<()>::Storage(()),
         PriceVersionError::Storage(())
     ));
+}
+
+fn discount(id: &str, scope: DiscountScope, at: u64, numerator: u64) -> DiscountVersion {
+    DiscountVersion {
+        id: DiscountVersionId(String::from(id)),
+        channel: ChannelId(String::from("qiniu")),
+        scope,
+        ratio: DiscountRatio {
+            numerator,
+            denominator: 10,
+        },
+        effective_at: UnixMillis(at),
+        origin: VersionOrigin(String::from("page")),
+    }
+}
+
+fn selling(id: &str, at: u64, amount: u64) -> SellingPriceVersion {
+    SellingPriceVersion {
+        id: SellingPriceVersionId(String::from(id)),
+        channel: ChannelId(String::from("qiniu")),
+        model: ModelId(String::from("gpt-4o-mini")),
+        prices: token_prices(amount, 1, 2),
+        effective_at: UnixMillis(at),
+        official: OfficialPriceVersionId(String::from("o1")),
+        discount: DiscountVersionId(String::from("d1")),
+    }
+}
+
+#[test]
+fn discount_and_selling_versions_follow_effective_time() {
+    let store = Versions::default();
+    let scope = DiscountScope::Model(ModelId(String::from("gpt-4o-mini")));
+    let whole = discount("whole", DiscountScope::Channel, 50, 8);
+    let channel = whole.channel.clone();
+    ready(store.insert_discount(whole.clone()), Ok(()));
+    ready(
+        store.discount_at(&channel, &DiscountScope::Channel, UnixMillis(50)),
+        Ok(whole.clone()),
+    );
+    ready(
+        store.discount_at(&channel, &scope, UnixMillis(80)),
+        missing(),
+    );
+    let early = discount("d1", scope.clone(), 100, 9);
+    let later = discount("d2", scope.clone(), 200, 6);
+    let mut clash = later.clone();
+    clash.id = DiscountVersionId(String::from("d3"));
+    clash.ratio.numerator = 5;
+    assert_versions(
+        &|version| store.insert_discount(version),
+        &|at| store.discount_at(&channel, &scope, at),
+        early,
+        later,
+        clash,
+    );
+    ready(
+        store.discount_at(&channel, &DiscountScope::Channel, UnixMillis(250)),
+        Ok(whole),
+    );
+    ready(
+        store.discount_at(&ChannelId(String::from("Qiniu")), &scope, UnixMillis(250)),
+        missing(),
+    );
+
+    let selling_early = selling("s1", 100, 30);
+    let selling_later = selling("s2", 200, 40);
+    let mut selling_clash = selling_later.clone();
+    selling_clash.id = SellingPriceVersionId(String::from("s3"));
+    selling_clash.prices = token_prices(1, 2, 3);
+    let selling_channel = selling_early.channel.clone();
+    let selling_model = selling_early.model.clone();
+    assert_versions(
+        &|version| store.insert_selling(version),
+        &|at| store.selling_at(&selling_channel, &selling_model, at),
+        selling_early,
+        selling_later,
+        selling_clash,
+    );
+    ready(
+        store.selling_at(
+            &ChannelId(String::from("other")),
+            &selling_model,
+            UnixMillis(250),
+        ),
+        missing(),
+    );
 }
