@@ -1,13 +1,14 @@
-use kernel::model::{KeyId, UnixMillis};
+use kernel::model::{AccountId, KeyId, UnixMillis};
 
-use crate::model::{Admission, KeyLimit, Principal, RequestsPerMinute};
+use crate::errors::KeyLifecycleError;
+use crate::model::{Admission, IssuedKey, KeyLimit, Principal, RequestsPerMinute};
 
 pub trait ApiKeys {
     type Error;
 
     /// # Errors
     ///
-    /// 校验过程失败时返回 `Self::Error`。密钥不存在、密钥未启用或账号未启用时返回 `Ok(None)`。
+    /// 校验过程失败时返回 `Self::Error`。密钥不存在、密钥未启用或账号未启用时返回 `Ok(None)`。吊销或禁用后返回 `Ok(None)`。
     fn authenticate(
         &self,
         key: &str,
@@ -36,4 +37,41 @@ pub trait RateLimiter {
         limit: RequestsPerMinute,
         now: UnixMillis,
     ) -> impl core::future::Future<Output = Result<Admission, Self::Error>> + Send;
+}
+
+/// 发 key、吊销和禁用。不放在请求路径上的 `ApiKeys` 里。
+/// 完整明文只由 `issue` 返回一次。存储只见 `StoredKey` 里的哈希和展示用前缀，实现不得把完整明文写入存储。本契约不规定哈希算法或编码。
+pub trait KeyLifecycle {
+    /// 存储失败。业务拒绝走 `KeyLifecycleError::Rejected`，不放进这个关联类型。
+    type Error;
+
+    /// 给 `account` 发一把新 key。完整明文只出现在返回的 `IssuedKey` 里，调用方只有这一次能看到它。
+    ///
+    /// # Errors
+    ///
+    /// 账户不存在或当前不能发 key 时返回 `KeyLifecycleError::Rejected(KeyLifecycleRejection::AccountUnavailable)`。存储失败时返回 `KeyLifecycleError::Storage`。
+    fn issue(
+        &self,
+        account: &AccountId,
+    ) -> impl core::future::Future<Output = Result<IssuedKey, KeyLifecycleError<Self::Error>>> + Send;
+
+    /// 按 `KeyId` 吊销。吊销后 `ApiKeys::authenticate` 对这把 key 返回 `Ok(None)`。
+    ///
+    /// # Errors
+    ///
+    /// 没有这个 `KeyId` 时返回 `KeyLifecycleError::Rejected(KeyLifecycleRejection::UnknownKey)`。已经吊销或已经禁用时返回 `KeyLifecycleError::Rejected(KeyLifecycleRejection::AlreadyInactive)`。存储失败时返回 `KeyLifecycleError::Storage`。
+    fn revoke(
+        &self,
+        key: &KeyId,
+    ) -> impl core::future::Future<Output = Result<(), KeyLifecycleError<Self::Error>>> + Send;
+
+    /// 按 `KeyId` 禁用。禁用后 `ApiKeys::authenticate` 对这把 key 返回 `Ok(None)`。
+    ///
+    /// # Errors
+    ///
+    /// 没有这个 `KeyId` 时返回 `KeyLifecycleError::Rejected(KeyLifecycleRejection::UnknownKey)`。已经吊销或已经禁用时返回 `KeyLifecycleError::Rejected(KeyLifecycleRejection::AlreadyInactive)`。存储失败时返回 `KeyLifecycleError::Storage`。
+    fn disable(
+        &self,
+        key: &KeyId,
+    ) -> impl core::future::Future<Output = Result<(), KeyLifecycleError<Self::Error>>> + Send;
 }
