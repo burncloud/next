@@ -11,7 +11,7 @@ description.workspace = true
 billing = { path = "../billing", version = "=0.6.0" }
 
 [dev-dependencies]
-kernel = { path = "../kernel", version = "=0.5.0" }
+kernel = { path = "../kernel", version = "=0.6.0" }
 
 [lints]
 workspace = true
