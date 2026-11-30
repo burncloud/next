@@ -1,4 +1,6 @@
-use kernel::model::{AccountId, CreditId, KeyId, ModelId, Money, RequestId, UnixMillis};
+use kernel::model::{
+    AccountId, ChannelId, CreditId, KeyId, ModelId, Money, PlatformId, RequestId, UnixMillis,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TokenUsage {
@@ -80,4 +82,79 @@ pub enum Opened {
 pub enum Credited {
     Applied,
     AlreadyApplied,
+}
+
+/// 官网价版本标识。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OfficialPriceVersionId(pub String);
+
+/// 渠道折扣版本标识。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DiscountVersionId(pub String);
+
+/// 售价版本标识。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SellingPriceVersionId(pub String);
+
+/// 版本来源。只有名字，不含抓取原文、上游地址或密钥。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VersionOrigin(pub String);
+
+/// 整数折扣比例，`numerator / denominator`。不规定取整。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DiscountRatio {
+    pub numerator: u64,
+    pub denominator: u64,
+}
+
+/// 折扣范围。`Model` 只覆盖该模型，`Channel` 覆盖该渠道全部模型。两者是不同的查询键，互不回退。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DiscountScope {
+    Model(ModelId),
+    Channel,
+}
+
+/// 与 `TokenUsage` 对齐的 token 单价。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TokenPrices {
+    /// 不含缓存命中的输入 token 单价。
+    pub input: Money,
+    /// 命中缓存的输入 token 单价。
+    pub cached_input: Money,
+    /// 含推理 token 的输出 token 单价。
+    pub output: Money,
+}
+
+/// 官网价版本。查询键是（`platform`，`model`）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OfficialPriceVersion {
+    pub id: OfficialPriceVersionId,
+    pub platform: PlatformId,
+    pub model: ModelId,
+    pub prices: TokenPrices,
+    pub effective_at: UnixMillis,
+    pub origin: VersionOrigin,
+}
+
+/// 渠道折扣版本。查询键是（`channel`，`scope`）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DiscountVersion {
+    pub id: DiscountVersionId,
+    pub channel: ChannelId,
+    pub scope: DiscountScope,
+    pub ratio: DiscountRatio,
+    pub effective_at: UnixMillis,
+    pub origin: VersionOrigin,
+}
+
+/// 售价版本。查询键是（`channel`，`model`）。`prices` 是单价，不在这里用官网价乘折扣。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SellingPriceVersion {
+    pub id: SellingPriceVersionId,
+    pub channel: ChannelId,
+    pub model: ModelId,
+    pub prices: TokenPrices,
+    pub effective_at: UnixMillis,
+    pub official: OfficialPriceVersionId,
+    pub discount: DiscountVersionId,
 }

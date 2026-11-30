@@ -35,5 +35,9 @@ pub struct ModelId(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChannelId(pub String);
 
+/// 按原样精确匹配，区分大小写，不做前缀或别名回退。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlatformId(pub String);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UnixMillis(pub u64);
