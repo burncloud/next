@@ -1,10 +1,6 @@
 use kernel::model::ModelId;
 
-/// 渠道标识。
-///
-/// 只有名字。不含上游地址、密钥或其它下游凭证。
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ChannelId(pub String);
+pub use kernel::model::ChannelId;
 
 /// 一个模型对应一个渠道。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

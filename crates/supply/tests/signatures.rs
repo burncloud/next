@@ -86,3 +86,16 @@ fn lookup_rejects_unknown_prefix_and_case() {
         ModelId(String::from("GPT-4o-mini"))
     );
 }
+
+#[test]
+fn channel_id_is_the_kernel_id_and_matches_exactly() {
+    let openai = ChannelId(String::from("ch-openai"));
+    let same = kernel::model::ChannelId(String::from("ch-openai"));
+    assert_eq!(
+        core::any::TypeId::of::<ChannelId>(),
+        core::any::TypeId::of::<kernel::model::ChannelId>()
+    );
+    assert_eq!(openai, same);
+    assert_ne!(openai, ChannelId(String::from("CH-openai")));
+    assert_ne!(openai, ChannelId(String::from("ch-other")));
+}
