@@ -48,14 +48,14 @@ pub struct Entry {
     pub direction: Direction,
     pub amount: Money,
     pub at: UnixMillis,
-    /// `Wallet::settle` 产生的分录必须是 `Some`，值与传给 `settle` 的 `basis` 相同；入账和冻结产生的分录是 `None`。
+    /// `Wallet::settle` 写入的每一条分录都是 `Some`，值与传给 `settle` 的 `basis` 相同；入账、冻结和释放写的分录是 `None`。
     pub basis: Option<PricingBasis>,
 }
 
 /// 一笔结算按什么价算出来的。`channel` 是实际开始返回 2xx 响应头的渠道，`model` 是官网模型名。
 /// `price` 是该渠道在 `at` 时刻生效的售价版本，官网价版本和折扣版本从它反查。
 /// `cost` 和 `selling` 是该版本里的进价和售价，必须与版本上的字段一致；售价约定为进价加百分之五，由实现仓库写入，本类型不计算。
-/// `at` 是请求到达时刻，不是结算时刻。
+/// `at` 是请求到达时刻，不是结算时刻。必须与 `Quoted::version` 给出的版本一致：`channel`、`model`、`price`、`cost`、`selling` 都取自该版本。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PricingBasis {
     pub channel: ChannelId,

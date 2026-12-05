@@ -7,9 +7,10 @@ use std::sync::Mutex;
 
 use billing::errors::{BillingRejection, WalletError};
 use billing::model::{
-    HoldId, ModelUsage, PendingHold, PricingBasis, SellingPriceVersionId, TokenPrices, TokenUsage,
+    DiscountVersionId, HoldId, KeyCap, ModelUsage, OfficialPriceVersionId, PendingHold,
+    PricingBasis, SellingPriceVersion, SellingPriceVersionId, TokenPrices, TokenUsage,
 };
-use billing::ports::Pricing;
+use billing::ports::{Pricing, Quoted, Wallet};
 use kernel::model::{
     AccountId, ChannelId, Currency, CustomerType, KeyId, ModelId, Money, RequestId, UnixMillis,
 };
@@ -170,7 +171,13 @@ fn events_carry_account_and_actual_cost() {
     ));
 }
 
-struct Prices;
+struct Prices(SellingPriceVersion);
+
+impl Quoted for Prices {
+    fn version(&self) -> &SellingPriceVersion {
+        &self.0
+    }
+}
 
 impl Pricing for Prices {
     type Usage = ModelUsage;
@@ -193,6 +200,19 @@ impl Pricing for Prices {
     }
 }
 
+fn sold(channel: &ChannelId, model: &ModelId, at: UnixMillis) -> SellingPriceVersion {
+    SellingPriceVersion {
+        id: SellingPriceVersionId(String::from("sp-1")),
+        channel: channel.clone(),
+        model: model.clone(),
+        cost: prices(100, 20, 40),
+        selling: prices(105, 21, 42),
+        effective_at: at,
+        official: OfficialPriceVersionId(String::from("op-1")),
+        discount: DiscountVersionId(String::from("dv-1")),
+    }
+}
+
 struct Source(bool);
 
 impl PriceSource for Source {
@@ -201,11 +221,15 @@ impl PriceSource for Source {
 
     fn snapshot(
         &self,
-        _channel: &ChannelId,
-        _model: &ModelId,
-        _at: UnixMillis,
+        channel: &ChannelId,
+        model: &ModelId,
+        at: UnixMillis,
     ) -> impl Future<Output = Result<Self::Prices, Self::Error>> + Send {
-        core::future::ready(if self.0 { Err(()) } else { Ok(Prices) })
+        core::future::ready(if self.0 {
+            Err(())
+        } else {
+            Ok(Prices(sold(channel, model, at)))
+        })
     }
 }
 
@@ -294,9 +318,9 @@ fn missing_or_zero_price_is_rejected() {
     ));
     assert!(matches!(
         poll_once(Source(false).snapshot(&channel, &model, at)),
-        Some(Ok(Prices))
+        Some(Ok(Prices(_)))
     ));
-    let prices = Prices;
+    let prices = Prices(sold(&channel, &model, at));
     assert!(prices.price(&usage("", 3)).is_err());
     assert!(prices.price(&usage("m", 0)).is_err());
     assert_eq!(
@@ -660,4 +684,125 @@ fn suspended_holds_carry_the_basis_of_the_channel_that_served_them() {
         .map(|item| basis_of(item).map(|found| found.channel.0.as_str()))
         .collect();
     assert_eq!(channels, [Some("ch-a"), Some("ch-a"), None, Some("ch-b")]);
+}
+
+fn basis_from<P: Quoted>(quoted: &P, customer: CustomerType, at: UnixMillis) -> PricingBasis {
+    let version = quoted.version();
+    PricingBasis {
+        channel: version.channel.clone(),
+        model: version.model.clone(),
+        price: version.id.clone(),
+        cost: version.cost,
+        selling: version.selling,
+        customer,
+        at,
+    }
+}
+
+struct Recorder(Mutex<Vec<(HoldId, Money, PricingBasis)>>);
+
+impl Wallet for Recorder {
+    type Error = ();
+
+    fn balance(
+        &self,
+        _account: &AccountId,
+        _currency: Currency,
+    ) -> impl Future<Output = Result<Money, WalletError<Self::Error>>> + Send {
+        core::future::pending()
+    }
+
+    fn hold(
+        &self,
+        _account: &AccountId,
+        _request: &RequestId,
+        _key: &KeyId,
+        _cap: Option<KeyCap>,
+        _amount: Money,
+    ) -> impl Future<Output = Result<HoldId, WalletError<Self::Error>>> + Send {
+        core::future::pending()
+    }
+
+    fn settle(
+        &self,
+        _account: &AccountId,
+        _request: &RequestId,
+        hold: &HoldId,
+        amount: Money,
+        basis: &PricingBasis,
+    ) -> impl Future<Output = Result<(), WalletError<Self::Error>>> + Send {
+        if let Ok(mut settled) = self.0.lock() {
+            settled.push((hold.clone(), amount, basis.clone()));
+        }
+        core::future::ready(Ok(()))
+    }
+
+    fn release(
+        &self,
+        _account: &AccountId,
+        _request: &RequestId,
+        _hold: &HoldId,
+    ) -> impl Future<Output = Result<(), WalletError<Self::Error>>> + Send {
+        core::future::pending()
+    }
+
+    fn held(
+        &self,
+        _account: &AccountId,
+        _request: &RequestId,
+    ) -> impl Future<Output = Result<Money, WalletError<Self::Error>>> + Send {
+        core::future::pending()
+    }
+
+    fn spent(
+        &self,
+        _key: &KeyId,
+        _currency: Currency,
+        _since: UnixMillis,
+    ) -> impl Future<Output = Result<Money, WalletError<Self::Error>>> + Send {
+        core::future::pending()
+    }
+
+    fn open_holds_created_before(
+        &self,
+        _cutoff: UnixMillis,
+    ) -> impl Future<Output = Result<Vec<PendingHold>, WalletError<Self::Error>>> + Send {
+        core::future::pending()
+    }
+}
+
+#[test]
+fn snapshot_gives_the_basis_that_settle_receives() {
+    let channel = ChannelId(String::from("ch-b"));
+    let model = ModelId(String::from("m"));
+    let at = UnixMillis(7);
+    let Some(Ok(quote)) = poll_once(Source(false).snapshot(&channel, &model, at)) else {
+        panic!("snapshot should be ready");
+    };
+    let basis = basis_from(&quote, CustomerType::Stable, at);
+    assert_eq!(
+        (&basis.channel, &basis.model, &basis.price),
+        (
+            &channel,
+            &model,
+            &SellingPriceVersionId(String::from("sp-1"))
+        )
+    );
+    assert_eq!(
+        (&basis.cost, &basis.selling),
+        (&prices(100, 20, 40), &prices(105, 21, 42))
+    );
+    assert_eq!((basis.customer, basis.at), (CustomerType::Stable, at));
+
+    let wallet = Recorder(Mutex::new(Vec::new()));
+    let account = AccountId(String::from("a"));
+    let request = RequestId(String::from("r"));
+    let hold = HoldId(String::from("h"));
+    let amount = usd(3);
+    assert_eq!(
+        poll_once(wallet.settle(&account, &request, &hold, amount, &basis)),
+        Some(Ok(()))
+    );
+    let settled = wallet.0.lock().map(|rows| rows.clone()).ok();
+    assert_eq!(settled, Some(vec![(hold, amount, basis)]));
 }

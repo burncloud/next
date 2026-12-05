@@ -1,7 +1,7 @@
 use core::time::Duration;
 
 use billing::model::{ModelUsage, PendingHold};
-use billing::ports::Pricing;
+use billing::ports::{Pricing, Quoted};
 use kernel::model::{ChannelId, ModelId, RequestId, UnixMillis};
 use router::ports::ByteStream;
 
@@ -54,9 +54,9 @@ pub trait Spawn: Send + Sync + 'static {
     fn sleep(&self, duration: Duration) -> impl core::future::Future<Output = ()> + Send;
 }
 
-/// 每个请求先读一次请求时刻 `at`，再对每个候选渠道按同一个 `at` 各取一份快照。冻结取各份快照对冻结用量上限计价的最大值，结算只用实际渠道自己的那份。没有价格或价格为 0 的渠道不得参与，没有一个渠道能用时不得冻结。
+/// 每个请求先读一次请求时刻 `at`，再对每个候选渠道按同一个 `at` 各取一份快照。快照既能计价（`Pricing`），也能交出它背后的售价版本（`Quoted`），网关据此构造 `PricingBasis`。冻结取各份快照对冻结用量上限计价的最大值，结算只用实际渠道自己的那份。没有价格或价格为 0 的渠道不得参与，没有一个渠道能用时不得冻结。
 pub trait PriceSource: Send + Sync + 'static {
-    type Prices: Pricing<Usage = ModelUsage, Error: Send> + Send + 'static;
+    type Prices: Pricing<Usage = ModelUsage, Error: Send> + Quoted + Send + 'static;
     type Error: core::fmt::Debug + Send;
 
     /// `model` 是官网模型名。取 `at` 时刻已生效的售价版本，不读还没通过检查的候选价。
@@ -78,7 +78,7 @@ pub trait RequestIds: Send + Sync + 'static {
     fn next_id(&self) -> RequestId;
 }
 
-/// 首期由实现方写结构化日志：`usage_unreadable`、`usage_unreadable_ratio`、`settlement_capped`、`meter_failed` 和 `fault`。本 crate 不写日志。
+/// 首期由实现方写结构化日志：`usage_unreadable`、`usage_unreadable_ratio`、`settlement_capped`、`meter_failed`、`channel_failed` 和 `fault`。本 crate 不写日志。
 pub trait Report: Send + Sync + 'static {
     /// 上游正常结束但读不到用量。冻结挂起，不释放，不按 0 结算。
     fn usage_unreadable(&self, event: &UsageUnreadable);
@@ -92,7 +92,7 @@ pub trait Report: Send + Sync + 'static {
     /// 上游没有正常结束，且 meter 的 `feed` 已报错。释放冻结，不扣费。
     fn meter_failed(&self, event: &MeterFailed);
 
-    /// 一个渠道在响应头之前失败，网关换下一条。
+    /// 一个候选渠道失败：响应头之前连接失败或超时，或响应头是 5xx、429。每个失败的候选都发一次，包括最后一个；之后还有下一个候选就换渠道。
     fn channel_failed(&self, event: &ChannelFailed);
 
     /// 编排中的内部失败。

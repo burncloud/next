@@ -1,3 +1,4 @@
+use core::cmp::Ordering;
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
@@ -83,12 +84,20 @@ impl Adapter for Stub {
         upstream_body: &[u8],
         upstream_model: &ModelId,
     ) -> Result<Vec<u8>, Self::Error> {
-        if upstream_body.is_empty() {
-            return Err(());
-        }
-        let mut rewritten = upstream_model.0.as_bytes().to_vec();
-        rewritten.push(b':');
-        rewritten.extend_from_slice(upstream_body);
+        const KEY: &[u8] = b"\"model\":\"";
+        let start = upstream_body
+            .windows(KEY.len())
+            .position(|window| window == KEY)
+            .map(|at| at + KEY.len())
+            .ok_or(())?;
+        let end = upstream_body[start..]
+            .iter()
+            .position(|byte| *byte == b'"')
+            .map(|at| start + at)
+            .ok_or(())?;
+        let mut rewritten = upstream_body[..start].to_vec();
+        rewritten.extend_from_slice(upstream_model.0.as_bytes());
+        rewritten.extend_from_slice(&upstream_body[end..]);
         Ok(rewritten)
     }
 }
@@ -243,6 +252,16 @@ fn qualifies(
     }
 }
 
+fn missing_last(a: Option<u64>, b: Option<u64>, higher_first: bool) -> Ordering {
+    match (a, b) {
+        (Some(left), Some(right)) if higher_first => right.cmp(&left),
+        (Some(left), Some(right)) => left.cmp(&right),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 impl ChannelRanker for Ranker {
     fn rank(
         &self,
@@ -264,14 +283,13 @@ impl ChannelRanker for Ranker {
         }
         pool.sort_by(|a, b| {
             let order = if customer == CustomerType::Quality {
-                let by_speed = b
-                    .metrics
-                    .output_tokens_per_second
-                    .cmp(&a.metrics.output_tokens_per_second);
-                a.metrics
-                    .ttft_p50_millis
-                    .cmp(&b.metrics.ttft_p50_millis)
-                    .then(by_speed)
+                missing_last(a.metrics.ttft_p50_millis, b.metrics.ttft_p50_millis, false).then(
+                    missing_last(
+                        a.metrics.output_tokens_per_second,
+                        b.metrics.output_tokens_per_second,
+                        true,
+                    ),
+                )
             } else {
                 a.price.minor_units.cmp(&b.price.minor_units)
             };
@@ -337,14 +355,76 @@ fn rank_orders_by_customer_type_with_the_documented_fallbacks() {
     assert_eq!(rank(CustomerType::Stable, &[]), Vec::<String>::new());
 }
 
+fn without_metrics(mut candidate: ChannelCandidate, ttft: bool, speed: bool) -> ChannelCandidate {
+    if ttft {
+        candidate.metrics.ttft_p50_millis = None;
+    }
+    if speed {
+        candidate.metrics.output_tokens_per_second = None;
+    }
+    candidate
+}
+
+#[test]
+fn rank_puts_missing_metrics_last_and_breaks_ties_by_channel_id() {
+    let tied = [
+        candidate("b", 5, (100, 0), (100, 90)),
+        candidate("a", 5, (100, 0), (100, 90)),
+        candidate("c", 1, (100, 0), (100, 90)),
+    ];
+    assert_eq!(rank(CustomerType::Cheapest, &tied), ["c", "a", "b"]);
+    assert_eq!(rank(CustomerType::Stable, &tied), ["c", "a", "b"]);
+    assert_eq!(rank(CustomerType::Quality, &tied), ["a", "b", "c"]);
+
+    let pool = [
+        without_metrics(candidate("no-ttft", 1, (100, 0), (900, 80)), true, false),
+        without_metrics(candidate("no-speed", 1, (100, 0), (300, 80)), false, true),
+        candidate("slow-ttft", 9, (100, 0), (700, 30)),
+        candidate("fast-ttft", 9, (100, 0), (200, 20)),
+        without_metrics(candidate("none-at-all", 0, (100, 0), (1, 1)), true, true),
+    ];
+    assert_eq!(
+        rank(CustomerType::Quality, &pool[..2]),
+        ["no-speed", "no-ttft"]
+    );
+    assert_eq!(
+        rank(CustomerType::Quality, &pool),
+        [
+            "fast-ttft",
+            "no-speed",
+            "slow-ttft",
+            "no-ttft",
+            "none-at-all"
+        ]
+    );
+    let equal_ttft = [
+        without_metrics(candidate("a-no-speed", 1, (100, 0), (300, 80)), false, true),
+        candidate("b-slow", 1, (100, 0), (300, 10)),
+    ];
+    assert_eq!(
+        rank(CustomerType::Quality, &equal_ttft),
+        ["b-slow", "a-no-speed"]
+    );
+    let qualified = [
+        candidate("good-b", 9, (100, 0), (100, 90)),
+        candidate("good-a", 9, (100, 0), (100, 90)),
+        without_metrics(candidate("gap", 0, (100, 0), (100, 90)), false, true),
+    ];
+    assert_eq!(
+        rank(CustomerType::Quality, &qualified),
+        ["good-a", "good-b"]
+    );
+}
+
 #[test]
 fn rewrite_model_changes_only_the_model_and_failures_are_classified() {
     let stub = Stub;
     let upstream = ModelId(String::from("vendor/m"));
     assert_eq!(
-        stub.rewrite_model(b"{}", &upstream),
-        Ok(b"vendor/m:{}".to_vec())
+        stub.rewrite_model(br#"{"model":"m","stream":true}"#, &upstream),
+        Ok(br#"{"model":"vendor/m","stream":true}"#.to_vec())
     );
+    assert_eq!(stub.rewrite_model(b"{}", &upstream), Err(()));
     assert_eq!(stub.rewrite_model(b"", &upstream), Err(()));
     assert_eq!(stub.no_response(&()), NoResponse::TimedOut);
     assert_ne!(NoResponse::TimedOut, NoResponse::ConnectFailed);

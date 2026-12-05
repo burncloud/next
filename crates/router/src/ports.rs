@@ -89,7 +89,8 @@ pub trait ChannelRanker {
     ///
     /// 速度或首字延迟是 `None` 的渠道，以及 `averages` 里对应项是 `None` 时，该项要求视为不满足。
     /// 第一档没有合格渠道时，`Stable` 和 `Quality` 先放宽到只要求稳定，再放宽到全部候选，放宽后的排序规则不变。
-    /// `price` 相同时先按 `ChannelId` 的字符串升序，结果固定。
+    /// `Quality` 的排序键里，`ttft_p50_millis` 或 `output_tokens_per_second` 是 `None` 的渠道，排在对应项是 `Some` 的渠道之后，每一档都一样，包括放宽之后。
+    /// 最后一道平局规则固定为 `ChannelId` 的字符串升序，接在各类型自己的排序键之后：`Cheapest` 和 `Stable` 是 `price` 之后，`Quality` 是首字延迟和输出速度之后。结果固定。
     fn rank(
         &self,
         customer: CustomerType,
