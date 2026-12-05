@@ -1,13 +1,14 @@
 use core::time::Duration;
 
 use billing::model::{ModelUsage, PendingHold};
-use billing::ports::Pricing;
-use kernel::model::RequestId;
+use billing::ports::{Pricing, Quoted};
+use kernel::model::{ChannelId, ModelId, RequestId, UnixMillis};
 use router::ports::ByteStream;
 
 use crate::errors::{ReconcileError, Rejection};
 use crate::events::{
-    Fault, MeterFailed, SettlementCapped, Shortfall, UsageUnreadable, UsageUnreadableRatio,
+    ChannelFailed, Fault, MeterFailed, SettlementCapped, Shortfall, UsageUnreadable,
+    UsageUnreadableRatio,
 };
 use crate::model::{ReconcileQuote, Reply, Suspended};
 
@@ -15,16 +16,17 @@ pub trait Gateway {
     type Error: From<Rejection>;
     type Body: ByteStream;
 
-    /// 按顺序执行：认证、限流、确定 `RequestId`、估算冻结额并冻结、调用上游、边读边转发、结算。有 `idempotency_key` 时按账号用它，否则 `RequestIds::next_id` 生成，且每次都不能与之前重复。没有 `RequestsPerMinute` 时不限流。冻结额来自这一次请求的 `PriceSource::snapshot`，结算用同一份。没有价格、价格为 0，或快照含零价、非 `USD` 的坏行时拒绝，不冻结。`Wallet::hold` 成功时返回这一笔冻结的 `HoldId`。之后的 `settle` 和 `release` 必须带上它。`hold` 失败时没有 `HoldId`，不得调用 `release`。
+    /// 按顺序执行：认证、限流、确定 `RequestId`、读请求时刻 `at`、读账户的 `CustomerType`、列出官网模型已上架的渠道并对每个渠道按同一个 `at` 取快照、由 `ChannelRanker` 排序、估算冻结额并冻结、按顺序对每个渠道先 `Adapter::rewrite_model`（改成该渠道 `ModelRoute::upstream_model`）再调用上游、边读边转发、结算。有 `idempotency_key` 时按账号用它，否则 `RequestIds::next_id` 生成，且每次都不能与之前重复。没有 `RequestsPerMinute` 时不限流。冻结额是各候选渠道快照对 `limit` 计价的最大值，结算用实际渠道自己的那份快照，并把 `PricingBasis` 交给 `Wallet::settle`。取不到价的渠道（没有价格、价格为 0，或快照含零价、非 `USD` 的坏行）不参与，并发 `Fault`；一个渠道都不剩时拒绝，不冻结。`Wallet::hold` 成功时返回这一笔冻结的 `HoldId`。之后的 `settle` 和 `release` 必须带上它。`hold` 失败时没有 `HoldId`，不得调用 `release`。
     ///
     /// `Admission::Throttled`，或同一 `RequestId` 已经冻结或结算过时，不再冻结、不再调用上游。
     ///
     /// 上游正常结束指 `ByteStream` 返回 `None` 且 `UsageMeter::ended` 为真。结局只有一个：
     /// - 读到用量：用这笔 `HoldId` 按真实用量 `settle`；实际费用超过冻结额或计价溢出时按冻结额封顶结算，并发 `SettlementCapped` 与 `Shortfall`。上游没有正常结束但读到了用量，也这样结算。
-    /// - 上游正常结束但读不到用量：不 `release`、不按 0 也不按冻结额结算，冻结挂起等对账，发 `UsageUnreadable`，照常返回响应体。这条进入 `Suspended::UsageUnreadable`。
-    /// - 上游没有正常结束且没有用量，或响应头之前失败，或非 2xx：用这笔 `HoldId` `release`，不扣费。2xx 且 meter 的 `feed` 已报错时，释放之外再发 `MeterFailed`。
+    /// - 上游正常结束但读不到用量：不 `release`、不按 0 也不按冻结额结算，冻结挂起等对账，发 `UsageUnreadable`，照常返回响应体。这条进入 `Suspended::UsageUnreadable`，并带上实际渠道的 `PricingBasis`。
+    /// - 响应头之前失败（用 `Upstream::no_response` 归类为 `ChannelFailure::ConnectFailed` 或 `TimedOut`）、5xx 或 429：发 `ChannelFailed` 并换下一个渠道，换渠道期间冻结一直保留，只有候选耗尽才用这笔 `HoldId` `release`。第一个返回 2xx 响应头的渠道就是实际渠道。客户端 4xx 和其余非 2xx、非 5xx、非 429 的状态不换渠道，原样返回并 `release`。响应头发给客户端之后不再换渠道。
+    /// - 上游没有正常结束且没有用量：用这笔 `HoldId` `release`，不扣费。2xx 且 meter 的 `feed` 已报错时，释放之外再发 `MeterFailed`。
     ///
-    /// 调用方丢弃 `Reply::body`（客户端断开）时，读完上游的任务交给 `Spawn`，不能因丢弃而取消，按上面的结局处理。结算或释放没有完成时，冻结留给对账：结算没有完成进入 `Suspended::SettleUnfinished`，释放没有完成进入 `Suspended::ReleaseUnfinished`。显式动作只走 `Reconciliation`，并且必须交回原来的 `HoldId`。
+    /// 调用方丢弃 `Reply::body`（客户端断开）时，读完上游的任务交给 `Spawn`，不能因丢弃而取消，按上面的结局处理。结算或释放没有完成时，冻结留给对账：结算没有完成进入 `Suspended::SettleUnfinished`（同样带 `PricingBasis`），释放没有完成进入 `Suspended::ReleaseUnfinished`。显式动作只走 `Reconciliation`，并且必须交回原来的 `HoldId`。
     ///
     /// `Lifetime` 的 `since` 是 `UnixMillis(0)`。`Daily`、`Monthly` 的 `since` 按 `Clock::now` 所在的 UTC 自然日、自然月起点算。
     ///
@@ -32,7 +34,7 @@ pub trait Gateway {
     ///
     /// `ApiKeys::authenticate` 返回 `None` 时为 `Rejection::Unauthenticated`。`ApiKeys::limit` 返回 `None` 时为 `Rejection::UnknownKey`。`Admission::Throttled` 时为 `Rejection::RateLimited`。同一 `RequestId` 已经冻结或结算过时为 `Rejection::DuplicateRequest`。`Wallet::hold` 返回余额不足、超限或币种不一致时，分别为 `Rejection::InsufficientBalance`、`Rejection::LimitExceeded`、`Rejection::CurrencyMismatch`。这些拒绝由 `Rejection` 转换成 `Self::Error`。
     ///
-    /// `Adapter::prepare` 失败、没有价格、价格为 0、上游在响应头之前失败，以及其余 `BillingRejection`（如 `Overflow`、`HoldNotFound`、`HoldMismatch`）和 `WalletError::Storage`，作为 `Self::Error` 返回，不映射成 `Rejection`。还没调用上游、且 `hold` 已经返回 `HoldId` 时，用这个令牌 `release`。没有令牌时什么都不释放。
+    /// `Adapter::prepare` 失败、没有价格、价格为 0、所有候选渠道都在响应头之前失败，以及其余 `BillingRejection`（如 `Overflow`、`HoldNotFound`、`HoldMismatch`）和 `WalletError::Storage`，作为 `Self::Error` 返回，不映射成 `Rejection`。还没调用上游、且 `hold` 已经返回 `HoldId` 时，用这个令牌 `release`。没有令牌时什么都不释放。
     fn handle(
         &self,
         key: &str,
@@ -52,16 +54,21 @@ pub trait Spawn: Send + Sync + 'static {
     fn sleep(&self, duration: Duration) -> impl core::future::Future<Output = ()> + Send;
 }
 
-/// 每个请求取一次快照，冻结和结算都用同一份。没有价格或价格为 0 时不得冻结。
+/// 每个请求先读一次请求时刻 `at`，再对每个候选渠道按同一个 `at` 各取一份快照。快照既能计价（`Pricing`），也能交出它背后的售价版本（`Quoted`），网关据此构造 `PricingBasis`。冻结取各份快照对冻结用量上限计价的最大值，结算只用实际渠道自己的那份。没有价格或价格为 0 的渠道不得参与，没有一个渠道能用时不得冻结。
 pub trait PriceSource: Send + Sync + 'static {
-    type Prices: Pricing<Usage = ModelUsage, Error: Send> + Send + 'static;
+    type Prices: Pricing<Usage = ModelUsage, Error: Send> + Quoted + Send + 'static;
     type Error: core::fmt::Debug + Send;
 
+    /// `model` 是官网模型名。取 `at` 时刻已生效的售价版本，不读还没通过检查的候选价。
+    ///
     /// # Errors
     ///
-    /// 价格表读不出来，或有零价、非 `USD` 等坏行时返回 `Self::Error`，不能用部分价格表继续。
+    /// 价格表读不出来，该渠道在 `at` 时刻没有价格，或有零价、非 `USD` 等坏行时返回 `Self::Error`，不能用部分价格表继续。
     fn snapshot(
         &self,
+        channel: &ChannelId,
+        model: &ModelId,
+        at: UnixMillis,
     ) -> impl core::future::Future<Output = Result<Self::Prices, Self::Error>> + Send;
 }
 
@@ -71,7 +78,7 @@ pub trait RequestIds: Send + Sync + 'static {
     fn next_id(&self) -> RequestId;
 }
 
-/// 首期由实现方写结构化日志：`usage_unreadable`、`usage_unreadable_ratio`、`settlement_capped`、`meter_failed` 和 `fault`。本 crate 不写日志。
+/// 首期由实现方写结构化日志：`usage_unreadable`、`usage_unreadable_ratio`、`settlement_capped`、`meter_failed`、`channel_failed` 和 `fault`。本 crate 不写日志。
 pub trait Report: Send + Sync + 'static {
     /// 上游正常结束但读不到用量。冻结挂起，不释放，不按 0 结算。
     fn usage_unreadable(&self, event: &UsageUnreadable);
@@ -84,6 +91,9 @@ pub trait Report: Send + Sync + 'static {
 
     /// 上游没有正常结束，且 meter 的 `feed` 已报错。释放冻结，不扣费。
     fn meter_failed(&self, event: &MeterFailed);
+
+    /// 一个候选渠道失败：响应头之前连接失败或超时，或响应头是 5xx、429。每个失败的候选都发一次，包括最后一个；之后还有下一个候选就换渠道。
+    fn channel_failed(&self, event: &ChannelFailed);
 
     /// 编排中的内部失败。
     fn fault(&self, fault: &Fault);
@@ -106,7 +116,7 @@ pub trait Reconciliation: Send + Sync + 'static {
         &self,
     ) -> impl core::future::Future<Output = Result<Vec<Suspended>, ReconcileError<Self::Error>>> + Send;
 
-    /// 显式结算。必须把 `pending.hold` 原样交给 `Wallet::settle`，并带上同一条的账户和请求。不能只按账户和请求结算。
+    /// 显式结算。必须把 `pending.hold` 原样交给 `Wallet::settle`，并带上同一条的账户和请求。不能只按账户和请求结算。`Wallet::settle` 的 `basis` 取名单里匹配到的那一条（`UsageUnreadable` 或 `SettleUnfinished`）自带的 `basis`，原样交出，不由调用方传入。
     ///
     /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格或价格为 0 时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。`SettleUnfinished` 的 `Priced` 只能等于名单上记录的金额。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。不向 `Wallet::settle` 提交大于名单里该条冻结额的金额。超额如何处置不在这里决定。`ReleaseUnfinished` 不能改成结算。比较用的冻结额是名单里匹配到的那一条，不是调用方传入的 `pending.amount`。
     ///

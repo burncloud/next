@@ -8,8 +8,8 @@ use identity::errors::{KeyLifecycleError, KeyLifecycleRejection};
 use identity::model::{
     Admission, IssuedKey, KeyLimit, KeyPlaintext, KeyPrefix, Principal, RequestsPerMinute,
 };
-use identity::ports::{ApiKeys, KeyLifecycle, RateLimiter};
-use kernel::model::{AccountId, KeyId, UnixMillis};
+use identity::ports::{ApiKeys, CustomerTypes, KeyLifecycle, RateLimiter};
+use kernel::model::{AccountId, CustomerType, KeyId, UnixMillis};
 
 fn poll_once<T>(future: impl Future<Output = T>) -> Option<T> {
     let mut future = pin!(future);
@@ -375,4 +375,31 @@ fn reissue_keeps_revoked_key_dead() {
     );
     assert_eq!(take(keys.authenticate("k")), Ok(None));
     assert_eq!(take(keys.authenticate("k2")), Ok(Some(principal_for(2))));
+}
+
+struct Settings;
+
+impl CustomerTypes for Settings {
+    type Error = ();
+
+    fn customer_type(
+        &self,
+        account: &AccountId,
+    ) -> impl Future<Output = Result<CustomerType, Self::Error>> + Send {
+        core::future::ready(match account.0.as_str() {
+            "cheap" => Ok(CustomerType::Cheapest),
+            "quality" => Ok(CustomerType::Quality),
+            "broken" => Err(()),
+            _ => Ok(CustomerType::Stable),
+        })
+    }
+}
+
+#[test]
+fn customer_type_is_per_account_and_defaults_to_stable() {
+    let read = |name: &str| poll_once(Settings.customer_type(&AccountId(String::from(name))));
+    assert_eq!(read("cheap"), Some(Ok(CustomerType::Cheapest)));
+    assert_eq!(read("quality"), Some(Ok(CustomerType::Quality)));
+    assert_eq!(read("unset"), Some(Ok(CustomerType::Stable)));
+    assert_eq!(read("broken"), Some(Err(())));
 }

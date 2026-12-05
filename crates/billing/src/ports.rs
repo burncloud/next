@@ -6,7 +6,7 @@ use kernel::model::{
 use crate::errors::{FundingError, PriceVersionError, WalletError};
 use crate::model::{
     Credited, DiscountScope, DiscountVersion, Entry, HoldId, KeyCap, OfficialPriceVersion, Opened,
-    PendingHold, SellingPriceVersion,
+    PendingHold, PricingBasis, SellingPriceVersion,
 };
 
 pub trait Pricing {
@@ -17,6 +17,12 @@ pub trait Pricing {
     ///
     /// 没配价格的模型、或金额溢出时返回 `Self::Error`，不按 0 计价，不回退到其他模型的价格。
     fn price(&self, usage: &Self::Usage) -> Result<Money, Self::Error>;
+}
+
+/// 一份销售快照背后的售价版本。网关用它构造 `PricingBasis`：`channel`、`model` 取自版本，`price` 是版本的 `id`，`cost` 和 `selling` 取自版本，`customer` 和 `at` 由网关给出（客户类型、请求到达时刻）。
+pub trait Quoted {
+    /// 快照计价所依据的售价版本，必须是请求时刻 `at` 生效的那一版，不能是别的渠道或别的模型的。
+    fn version(&self) -> &SellingPriceVersion;
 }
 
 pub trait Wallet {
@@ -45,7 +51,7 @@ pub trait Wallet {
         amount: Money,
     ) -> impl core::future::Future<Output = Result<HoldId, WalletError<Self::Error>>> + Send;
 
-    /// 结算后冻结结束，没用完的部分退回可用余额。调用方先把实际金额封顶到冻结额。`hold` 是 `Wallet::hold` 返回的那一笔 `HoldId`。
+    /// 结算后冻结结束，没用完的部分退回可用余额。调用方先把实际金额封顶到冻结额。`hold` 是 `Wallet::hold` 返回的那一笔 `HoldId`。`basis` 是这一笔按什么价算的。`settle` 写入的每一条分录，其 `Entry::basis` 都是 `Some(basis)`，与传入值相同，不得改写；冻结和释放写的分录是 `None`。
     ///
     /// # Errors
     ///
@@ -56,6 +62,7 @@ pub trait Wallet {
         request: &RequestId,
         hold: &HoldId,
         amount: Money,
+        basis: &PricingBasis,
     ) -> impl core::future::Future<Output = Result<(), WalletError<Self::Error>>> + Send;
 
     /// 用 `hold` 释放 `Wallet::hold` 返回的那一笔未结束冻结。`hold` 失败时没有 `HoldId`，不得调用本方法。

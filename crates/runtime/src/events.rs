@@ -1,4 +1,4 @@
-use kernel::model::{AccountId, KeyId, Money, RequestId, UnixMillis};
+use kernel::model::{AccountId, ChannelId, KeyId, Money, RequestId, UnixMillis};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UsageUnreadable {
@@ -75,5 +75,23 @@ pub struct UsageUnreadableRatio {
     pub window: u64,
     pub ratio_num: u64,
     pub ratio_den: u64,
+    pub at: UnixMillis,
+}
+
+/// 渠道在响应头发给客户端之前失败的原因。`ConnectFailed` 是连接失败、没有收到响应头；`TimedOut` 是超时、没有收到响应头；`ServerError` 是响应头为 5xx；`RateLimited` 是响应头为 429。客户端 4xx 不换渠道，不在这里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChannelFailure {
+    ConnectFailed,
+    TimedOut,
+    ServerError,
+    RateLimited,
+}
+
+/// 一个候选渠道失败，原因见 `ChannelFailure`。每个失败的候选都发一次，包括最后一个；之后还有下一个候选就换渠道，没有就按没有渠道可用处理。失败的尝试不计费。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChannelFailed {
+    pub request: RequestId,
+    pub channel: ChannelId,
+    pub failure: ChannelFailure,
     pub at: UnixMillis,
 }

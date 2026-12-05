@@ -6,7 +6,7 @@ use kernel::model::ModelId;
 
 use supply::errors::{CatalogError, CatalogRejection};
 use supply::model::{ChannelId, ModelRoute};
-use supply::ports::Catalog;
+use supply::ports::{Catalog, Listings};
 
 fn poll_once<T>(future: impl Future<Output = T>) -> Option<T> {
     let mut future = pin!(future);
@@ -30,6 +30,7 @@ impl Catalog for Exact {
             Ok(ModelRoute {
                 model: model.clone(),
                 channel: ChannelId(String::from("ch-openai")),
+                upstream_model: model.clone(),
             })
         } else {
             Err(CatalogError::Rejected(CatalogRejection::UnknownModel))
@@ -53,6 +54,7 @@ fn lookup_returns_the_channel_for_an_exact_model() {
         Some(Ok(ModelRoute {
             model: model.clone(),
             channel: ChannelId(String::from("ch-openai")),
+            upstream_model: model.clone(),
         }))
     );
     assert_ne!(
@@ -98,4 +100,44 @@ fn channel_id_is_the_kernel_id_and_matches_exactly() {
     assert_eq!(openai, same);
     assert_ne!(openai, ChannelId(String::from("CH-openai")));
     assert_ne!(openai, ChannelId(String::from("ch-other")));
+}
+
+impl Listings for Exact {
+    type Error = ();
+
+    fn channels(
+        &self,
+        model: &ModelId,
+    ) -> impl Future<Output = Result<Vec<ModelRoute>, CatalogError<Self::Error>>> + Send {
+        let routes = if model.0 == "gpt-4o-mini" {
+            Ok(["ch-openai", "ch-azure"]
+                .into_iter()
+                .map(|channel| ModelRoute {
+                    model: model.clone(),
+                    channel: ChannelId(String::from(channel)),
+                    upstream_model: ModelId(format!("{channel}/{}", model.0)),
+                })
+                .collect())
+        } else {
+            Err(CatalogError::Rejected(CatalogRejection::UnknownModel))
+        };
+        core::future::ready(routes)
+    }
+}
+
+#[test]
+fn channels_lists_every_listed_channel_for_an_exact_model() {
+    let catalog = Exact;
+    let model = ModelId(String::from("gpt-4o-mini"));
+    let routes = poll_once(catalog.channels(&model));
+    assert!(matches!(
+        routes,
+        Some(Ok(ref listed))
+            if listed.len() == 2
+                && listed.iter().all(|route| route.model == model && route.upstream_model != model)
+    ));
+    assert_eq!(
+        poll_once(catalog.channels(&ModelId(String::from("GPT-4o-mini")))),
+        Some(Err(CatalogError::Rejected(CatalogRejection::UnknownModel)))
+    );
 }
