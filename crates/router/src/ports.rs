@@ -61,14 +61,17 @@ pub trait Upstream {
     type Error;
     type Body: ByteStream;
 
-    /// 把 `call` 返回的错误归类。
+    /// 把已登记渠道上、收到响应头之前的 `call` 错误归类为连接失败或超时。
+    /// 未登记渠道返回的错误不得传给本方法。
     fn no_response(&self, error: &Self::Error) -> NoResponse;
 
     /// 走 `channel` 指定的渠道。非 2xx 不算错误，状态码放在 `UpstreamReply::status`。
     ///
     /// # Errors
     ///
-    /// 没有登记这个渠道，或收到响应头之前失败（连接失败、超时）时返回 `Self::Error`。
+    /// 没有登记这个渠道时返回 `Self::Error`。调用方按内部失败处理（发 `Fault`），不得调用
+    /// `no_response`，不得发 `ChannelFailed`。已登记渠道在收到响应头之前失败（连接失败、超时）
+    /// 时也返回 `Self::Error`，此时才用 `no_response` 归类。
     fn call(
         &self,
         channel: &ChannelId,

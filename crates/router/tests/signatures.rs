@@ -85,11 +85,25 @@ impl Adapter for Stub {
         upstream_model: &ModelId,
     ) -> Result<Vec<u8>, Self::Error> {
         const KEY: &[u8] = b"\"model\":\"";
-        let start = upstream_body
-            .windows(KEY.len())
-            .position(|window| window == KEY)
-            .map(|at| at + KEY.len())
-            .ok_or(())?;
+        let mut depth = 0_u32;
+        let mut index = 0;
+        let mut start = None;
+        while index < upstream_body.len() {
+            match upstream_body[index] {
+                b'{' => depth = depth.saturating_add(1),
+                b'}' => depth = depth.saturating_sub(1),
+                b'"' if depth == 1
+                    && index + KEY.len() <= upstream_body.len()
+                    && &upstream_body[index..index + KEY.len()] == KEY =>
+                {
+                    start = Some(index + KEY.len());
+                    break;
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        let start = start.ok_or(())?;
         let end = upstream_body[start..]
             .iter()
             .position(|byte| *byte == b'"')
@@ -423,6 +437,14 @@ fn rewrite_model_changes_only_the_model_and_failures_are_classified() {
     assert_eq!(
         stub.rewrite_model(br#"{"model":"m","stream":true}"#, &upstream),
         Ok(br#"{"model":"vendor/m","stream":true}"#.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"tools":{"model":"nested"},"model":"m"}"#, &upstream),
+        Ok(br#"{"tools":{"model":"nested"},"model":"vendor/m"}"#.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"tools":{"model":"nested"}}"#, &upstream),
+        Err(())
     );
     assert_eq!(stub.rewrite_model(b"{}", &upstream), Err(()));
     assert_eq!(stub.rewrite_model(b"", &upstream), Err(()));

@@ -792,13 +792,13 @@ fn discount(id: &str, scope: DiscountScope, at: u64, numerator: u64) -> Discount
     }
 }
 
-fn selling(id: &str, at: u64, amount: u64) -> SellingPriceVersion {
+fn selling(id: &str, at: u64, cost_input: u64, selling_input: u64) -> SellingPriceVersion {
     SellingPriceVersion {
         id: SellingPriceVersionId(String::from(id)),
         channel: ChannelId(String::from("qiniu")),
         model: ModelId(String::from("gpt-4o-mini")),
-        cost: token_prices(amount, 20, 40),
-        selling: token_prices(amount + amount / 20, 21, 42),
+        cost: token_prices(cost_input, 20, 40),
+        selling: token_prices(selling_input, 21, 42),
         effective_at: UnixMillis(at),
         official: OfficialPriceVersionId(String::from("o1")),
         discount: DiscountVersionId(String::from("d1")),
@@ -841,8 +841,8 @@ fn discount_and_selling_versions_follow_effective_time() {
         missing(),
     );
 
-    let selling_early = selling("s1", 100, 30);
-    let selling_later = selling("s2", 200, 40);
+    let selling_early = selling("s1", 100, 30, 31);
+    let selling_later = selling("s2", 200, 40, 42);
     let mut selling_clash = selling_later.clone();
     selling_clash.id = SellingPriceVersionId(String::from("s3"));
     selling_clash.selling = token_prices(1, 2, 3);
@@ -915,7 +915,7 @@ fn selling_price_is_cost_plus_five_percent() {
         cost.cached_input.minor_units * 21 / 20
     );
     assert_eq!(marked.output.minor_units, cost.output.minor_units * 21 / 20);
-    let version = selling("s", 1, 100);
+    let version = selling("s", 1, 100, 105);
     assert_eq!(version.cost, token_prices(100, 20, 40));
     assert_eq!(version.selling, token_prices(105, 21, 42));
 }
