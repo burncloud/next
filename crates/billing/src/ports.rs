@@ -6,7 +6,7 @@ use kernel::model::{
 use crate::errors::{FundingError, PriceVersionError, WalletError};
 use crate::model::{
     Credited, DiscountScope, DiscountVersion, Entry, HoldId, KeyCap, OfficialPriceVersion, Opened,
-    PendingHold, SellingPriceVersion,
+    PendingHold, PricingBasis, SellingPriceVersion,
 };
 
 pub trait Pricing {
@@ -45,7 +45,7 @@ pub trait Wallet {
         amount: Money,
     ) -> impl core::future::Future<Output = Result<HoldId, WalletError<Self::Error>>> + Send;
 
-    /// 结算后冻结结束，没用完的部分退回可用余额。调用方先把实际金额封顶到冻结额。`hold` 是 `Wallet::hold` 返回的那一笔 `HoldId`。
+    /// 结算后冻结结束，没用完的部分退回可用余额。调用方先把实际金额封顶到冻结额。`hold` 是 `Wallet::hold` 返回的那一笔 `HoldId`。`basis` 是这一笔按什么价算的，实现写进结算收入分录的 `Entry::basis`，不得改写。
     ///
     /// # Errors
     ///
@@ -56,6 +56,7 @@ pub trait Wallet {
         request: &RequestId,
         hold: &HoldId,
         amount: Money,
+        basis: &PricingBasis,
     ) -> impl core::future::Future<Output = Result<(), WalletError<Self::Error>>> + Send;
 
     /// 用 `hold` 释放 `Wallet::hold` 返回的那一笔未结束冻结。`hold` 失败时没有 `HoldId`，不得调用本方法。

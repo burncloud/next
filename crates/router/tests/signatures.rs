@@ -3,9 +3,11 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use billing::model::{ModelUsage, TokenUsage};
-use kernel::model::ModelId;
-use router::model::{Prepared, UpstreamReply};
-use router::ports::{Adapter, ByteStream, Upstream, UsageMeter};
+use kernel::model::{ChannelId, Currency, CustomerType, ModelId, Money};
+use router::model::{
+    ChannelCandidate, ChannelMetrics, ModelAverages, NoResponse, Prepared, UpstreamReply,
+};
+use router::ports::{Adapter, ByteStream, ChannelRanker, Upstream, UsageMeter};
 
 fn poll_once<T>(future: impl Future<Output = T>) -> Option<T> {
     let mut future = pin!(future);
@@ -75,6 +77,20 @@ impl Adapter for Stub {
             },
         })
     }
+
+    fn rewrite_model(
+        &self,
+        upstream_body: &[u8],
+        upstream_model: &ModelId,
+    ) -> Result<Vec<u8>, Self::Error> {
+        if upstream_body.is_empty() {
+            return Err(());
+        }
+        let mut rewritten = upstream_model.0.as_bytes().to_vec();
+        rewritten.push(b':');
+        rewritten.extend_from_slice(upstream_body);
+        Ok(rewritten)
+    }
 }
 
 struct Chunks(Vec<Vec<u8>>);
@@ -96,8 +112,13 @@ impl Upstream for Stub {
     type Error = ();
     type Body = Chunks;
 
+    fn no_response(&self, _error: &Self::Error) -> NoResponse {
+        NoResponse::TimedOut
+    }
+
     fn call(
         &self,
+        _channel: &ChannelId,
         body: Vec<u8>,
         streaming: bool,
     ) -> impl Future<Output = Result<UpstreamReply<Self::Body>, Self::Error>> + Send {
@@ -119,7 +140,8 @@ fn run(body: &[u8]) -> (Vec<u8>, Result<TokenUsage, ()>) {
         return (Vec::new(), Err(()));
     };
     let mut meter = prepared.meter;
-    let Some(Ok(mut reply)) = poll_once(stub.call(prepared.upstream_body, prepared.streaming))
+    let ch = channel("ch-a");
+    let Some(Ok(mut reply)) = poll_once(stub.call(&ch, prepared.upstream_body, prepared.streaming))
     else {
         return (Vec::new(), Err(()));
     };
@@ -153,10 +175,10 @@ fn prepare_returns_limit_body_and_meter() {
 fn upstream_reply_carries_status_and_stream() {
     let stub = Stub;
     assert!(matches!(
-        poll_once(stub.call(b"x".to_vec(), false)),
+        poll_once(stub.call(&channel("ch-a"), b"x".to_vec(), false)),
         Some(Err(()))
     ));
-    let reply = poll_once(stub.call(b"abc".to_vec(), true));
+    let reply = poll_once(stub.call(&channel("ch-a"), b"abc".to_vec(), true));
     assert!(matches!(reply, Some(Ok(UpstreamReply { status: 200, .. }))));
 }
 
@@ -179,4 +201,151 @@ fn meter_without_end_marker_fails() {
     assert_eq!(meter.feed(b"data"), Ok(()));
     assert!(!meter.ended());
     assert_eq!(meter.finish(), Err(()));
+}
+
+fn channel(name: &str) -> ChannelId {
+    ChannelId(String::from(name))
+}
+
+struct Ranker;
+
+const fn stable(metrics: &ChannelMetrics) -> bool {
+    metrics.requests >= 20 && metrics.failures * 100 <= metrics.requests
+}
+
+fn fast(metrics: &ChannelMetrics, averages: &ModelAverages) -> bool {
+    matches!(
+        (metrics.output_tokens_per_second, averages.output_tokens_per_second),
+        (Some(own), Some(mean)) if own >= mean
+    )
+}
+
+fn responsive(metrics: &ChannelMetrics, averages: &ModelAverages) -> bool {
+    matches!(
+        (metrics.ttft_p50_millis, averages.ttft_p50_millis),
+        (Some(own), Some(mean)) if own <= mean
+    )
+}
+
+fn qualifies(
+    customer: CustomerType,
+    tier: usize,
+    metrics: &ChannelMetrics,
+    averages: &ModelAverages,
+) -> bool {
+    match (customer, tier) {
+        (CustomerType::Cheapest, _) | (_, 2..) => true,
+        (CustomerType::Stable, 0) => stable(metrics) && fast(metrics, averages),
+        (CustomerType::Quality, 0) => {
+            stable(metrics) && responsive(metrics, averages) && fast(metrics, averages)
+        }
+        (_, _) => stable(metrics),
+    }
+}
+
+impl ChannelRanker for Ranker {
+    fn rank(
+        &self,
+        customer: CustomerType,
+        _model: &ModelId,
+        candidates: &[ChannelCandidate],
+        averages: &ModelAverages,
+    ) -> Vec<ChannelId> {
+        let mut pool: Vec<&ChannelCandidate> = candidates.iter().collect();
+        for tier in 0..3 {
+            let kept: Vec<&ChannelCandidate> = candidates
+                .iter()
+                .filter(|c| qualifies(customer, tier, &c.metrics, averages))
+                .collect();
+            if !kept.is_empty() {
+                pool = kept;
+                break;
+            }
+        }
+        pool.sort_by(|a, b| {
+            let order = if customer == CustomerType::Quality {
+                let by_speed = b
+                    .metrics
+                    .output_tokens_per_second
+                    .cmp(&a.metrics.output_tokens_per_second);
+                a.metrics
+                    .ttft_p50_millis
+                    .cmp(&b.metrics.ttft_p50_millis)
+                    .then(by_speed)
+            } else {
+                a.price.minor_units.cmp(&b.price.minor_units)
+            };
+            order.then_with(|| a.channel.0.cmp(&b.channel.0))
+        });
+        pool.into_iter().map(|c| c.channel.clone()).collect()
+    }
+}
+
+fn candidate(
+    name: &str,
+    price: u64,
+    (requests, failures): (u64, u64),
+    (ttft, speed): (u64, u64),
+) -> ChannelCandidate {
+    ChannelCandidate {
+        channel: channel(name),
+        price: Money {
+            currency: Currency::Usd,
+            minor_units: price,
+        },
+        metrics: ChannelMetrics {
+            requests,
+            failures,
+            ttft_p50_millis: Some(ttft),
+            output_tokens_per_second: Some(speed),
+        },
+    }
+}
+
+fn rank(customer: CustomerType, candidates: &[ChannelCandidate]) -> Vec<String> {
+    let averages = ModelAverages {
+        ttft_p50_millis: Some(500),
+        output_tokens_per_second: Some(50),
+    };
+    Ranker
+        .rank(customer, &ModelId(String::from("m")), candidates, &averages)
+        .into_iter()
+        .map(|id| id.0)
+        .collect()
+}
+
+#[test]
+fn rank_orders_by_customer_type_with_the_documented_fallbacks() {
+    let pool = [
+        candidate("cheap-flaky", 1, (100, 10), (900, 20)),
+        candidate("mid-slow", 2, (100, 0), (800, 30)),
+        candidate("mid-fast", 3, (100, 0), (700, 60)),
+        candidate("best", 9, (100, 0), (100, 90)),
+        candidate("unknown", 0, (5, 0), (50, 99)),
+    ];
+    assert_eq!(
+        rank(CustomerType::Cheapest, &pool),
+        ["unknown", "cheap-flaky", "mid-slow", "mid-fast", "best"]
+    );
+    assert_eq!(rank(CustomerType::Stable, &pool), ["mid-fast", "best"]);
+    assert_eq!(rank(CustomerType::Quality, &pool), ["best"]);
+    assert_eq!(
+        rank(CustomerType::Quality, &pool[..3]),
+        ["mid-fast", "mid-slow"]
+    );
+    assert_eq!(rank(CustomerType::Stable, &pool[..1]), ["cheap-flaky"]);
+    assert_eq!(rank(CustomerType::Stable, &[]), Vec::<String>::new());
+}
+
+#[test]
+fn rewrite_model_changes_only_the_model_and_failures_are_classified() {
+    let stub = Stub;
+    let upstream = ModelId(String::from("vendor/m"));
+    assert_eq!(
+        stub.rewrite_model(b"{}", &upstream),
+        Ok(b"vendor/m:{}".to_vec())
+    );
+    assert_eq!(stub.rewrite_model(b"", &upstream), Err(()));
+    assert_eq!(stub.no_response(&()), NoResponse::TimedOut);
+    assert_ne!(NoResponse::TimedOut, NoResponse::ConnectFailed);
 }

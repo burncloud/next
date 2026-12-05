@@ -4,8 +4,8 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use kernel::model::{
-    AccountId, ChannelId, CreditId, Currency, KeyId, ModelId, Money, PlatformId, RequestId,
-    UnixMillis,
+    AccountId, ChannelId, CreditId, Currency, CustomerType, KeyId, ModelId, Money, PlatformId,
+    RequestId, UnixMillis,
 };
 
 use billing::errors::{
@@ -15,8 +15,8 @@ use billing::errors::{
 use billing::model::{
     Credited, Direction, DiscountRatio, DiscountScope, DiscountVersion, DiscountVersionId, Entry,
     EntryRef, HoldId, KeyCap, LedgerAccount, ModelUsage, OfficialPriceVersion,
-    OfficialPriceVersionId, Opened, PendingHold, SellingPriceVersion, SellingPriceVersionId,
-    TokenPrices, TokenUsage, VersionOrigin,
+    OfficialPriceVersionId, Opened, PendingHold, PricingBasis, SellingPriceVersion,
+    SellingPriceVersionId, TokenPrices, TokenUsage, VersionOrigin,
 };
 use billing::ports::{Funding, Ledger, PriceVersions, Pricing, Wallet};
 
@@ -67,6 +67,7 @@ impl Wallet for Stub {
         _request: &RequestId,
         _hold: &HoldId,
         _amount: Money,
+        _basis: &PricingBasis,
     ) -> impl Future<Output = Result<(), WalletError<Self::Error>>> + Send {
         core::future::pending()
     }
@@ -177,7 +178,7 @@ fn wallet_ledger_and_pricing_signatures_are_usable() {
     let hold = HoldId(String::from("owned"));
     drive(wallet.balance(&account, Currency::Usd));
     drive(wallet.hold(&account, &request, &key, Some(cap), amount));
-    drive(wallet.settle(&account, &request, &hold, amount));
+    drive(wallet.settle(&account, &request, &hold, amount, &basis("ch-a", 1)));
     drive(wallet.release(&account, &request, &hold));
     drive(wallet.held(&account, &request));
     drive(wallet.spent(&key, Currency::Usd, UnixMillis(0)));
@@ -262,6 +263,7 @@ fn credit_debits_funding_and_credits_available() {
         direction: Direction::Debit,
         amount,
         at: UnixMillis(1),
+        basis: None,
     };
     let available = Entry {
         account: LedgerAccount::Available(customer.clone()),
@@ -564,6 +566,7 @@ fn open_hold_id_is_passed_to_settle_and_release() {
             &pending.request,
             &pending.hold,
             pending.amount,
+            &basis("ch-a", 1),
         ));
         drive(wallet.release(&pending.account, &pending.request, &pending.hold));
         assert_ne!(pending.hold, HoldId(String::from("other")));
@@ -794,7 +797,8 @@ fn selling(id: &str, at: u64, amount: u64) -> SellingPriceVersion {
         id: SellingPriceVersionId(String::from(id)),
         channel: ChannelId(String::from("qiniu")),
         model: ModelId(String::from("gpt-4o-mini")),
-        prices: token_prices(amount, 1, 2),
+        cost: token_prices(amount, 20, 40),
+        selling: token_prices(amount + amount / 20, 21, 42),
         effective_at: UnixMillis(at),
         official: OfficialPriceVersionId(String::from("o1")),
         discount: DiscountVersionId(String::from("d1")),
@@ -841,7 +845,7 @@ fn discount_and_selling_versions_follow_effective_time() {
     let selling_later = selling("s2", 200, 40);
     let mut selling_clash = selling_later.clone();
     selling_clash.id = SellingPriceVersionId(String::from("s3"));
-    selling_clash.prices = token_prices(1, 2, 3);
+    selling_clash.selling = token_prices(1, 2, 3);
     let selling_channel = selling_early.channel.clone();
     let selling_model = selling_early.model.clone();
     assert_versions(
@@ -859,4 +863,59 @@ fn discount_and_selling_versions_follow_effective_time() {
         ),
         missing(),
     );
+}
+
+fn basis(channel: &str, at: u64) -> PricingBasis {
+    PricingBasis {
+        channel: ChannelId(String::from(channel)),
+        model: ModelId(String::from("gpt-4o-mini")),
+        price: SellingPriceVersionId(String::from("sp-1")),
+        cost: token_prices(100, 20, 40),
+        selling: token_prices(105, 21, 42),
+        customer: CustomerType::Stable,
+        at: UnixMillis(at),
+    }
+}
+
+#[test]
+fn settle_basis_names_the_actual_channel_and_the_arrival_time() {
+    let served = basis("ch-b", 5);
+    let tried = basis("ch-a", 5);
+    assert_ne!(served, tried);
+    assert_eq!(served.at, tried.at);
+    assert_eq!(served.price, tried.price);
+    let revenue = Entry {
+        reference: EntryRef::Request(RequestId(String::from("r"))),
+        account: LedgerAccount::Revenue,
+        key: Some(KeyId(String::from("k"))),
+        direction: Direction::Credit,
+        amount: usd(10),
+        at: UnixMillis(9),
+        basis: Some(served.clone()),
+    };
+    let funding = Entry {
+        basis: None,
+        ..revenue.clone()
+    };
+    assert_ne!(revenue, funding);
+    assert_eq!(
+        revenue.basis.as_ref().map(|b| &b.channel),
+        Some(&served.channel)
+    );
+    drive(Ledger::record(&Stub, &[revenue, funding]));
+}
+
+#[test]
+fn selling_price_is_cost_plus_five_percent() {
+    let cost = token_prices(100, 20, 40);
+    let marked = token_prices(105, 21, 42);
+    assert_eq!(marked.input.minor_units, cost.input.minor_units * 21 / 20);
+    assert_eq!(
+        marked.cached_input.minor_units,
+        cost.cached_input.minor_units * 21 / 20
+    );
+    assert_eq!(marked.output.minor_units, cost.output.minor_units * 21 / 20);
+    let version = selling("s", 1, 100);
+    assert_eq!(version.cost, token_prices(100, 20, 40));
+    assert_eq!(version.selling, token_prices(105, 21, 42));
 }

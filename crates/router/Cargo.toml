@@ -9,8 +9,6 @@ description.workspace = true
 
 [dependencies]
 billing = { path = "../billing", version = "=0.7.0" }
-
-[dev-dependencies]
 kernel = { path = "../kernel", version = "=0.7.0" }
 
 [lints]

@@ -41,3 +41,11 @@ pub struct PlatformId(pub String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UnixMillis(pub u64);
+
+/// 账户的客户类型，账户下所有 key 统一。便宜优先只按价格选渠道，稳定优先要求渠道稳定后再按价格选，质量优先按首字延迟和输出速度选渠道、不看价格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CustomerType {
+    Cheapest,
+    Stable,
+    Quality,
+}

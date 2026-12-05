@@ -1,4 +1,4 @@
-use billing::model::PendingHold;
+use billing::model::{PendingHold, PricingBasis};
 use kernel::model::Money;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -16,10 +16,17 @@ pub enum ReconcileQuote {
     Priced(Money),
 }
 
-/// 一笔留给对账的冻结，带着 `Wallet::hold` 返回的 `HoldId`。不是过期，列出时不结算、不释放。`UsageUnreadable` 保持挂起，直到显式结算或释放。`SettleUnfinished` 的 `amount` 是当时要交给 `Wallet::settle` 的金额，这里不重算、不改写。`ReleaseUnfinished` 不扣费。
+/// 一笔留给对账的冻结，带着 `Wallet::hold` 返回的 `HoldId`。不是过期，列出时不结算、不释放。`UsageUnreadable` 保持挂起，直到显式结算或释放。`SettleUnfinished` 的 `amount` 是当时要交给 `Wallet::settle` 的金额，这里不重算、不改写。`UsageUnreadable` 和 `SettleUnfinished` 的 `basis` 是网关挂起当时已经选定的实际渠道的计价依据，显式结算时原样交给 `Wallet::settle`，不重算、不改写；`ReleaseUnfinished` 不扣费，没有 `basis`。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Suspended {
-    UsageUnreadable(PendingHold),
-    SettleUnfinished { pending: PendingHold, amount: Money },
+    UsageUnreadable {
+        pending: PendingHold,
+        basis: PricingBasis,
+    },
+    SettleUnfinished {
+        pending: PendingHold,
+        amount: Money,
+        basis: PricingBasis,
+    },
     ReleaseUnfinished(PendingHold),
 }

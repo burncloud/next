@@ -1,6 +1,7 @@
 use billing::model::TokenUsage;
+use kernel::model::{ChannelId, CustomerType, ModelId};
 
-use crate::model::{Prepared, UpstreamReply};
+use crate::model::{ChannelCandidate, ModelAverages, NoResponse, Prepared, UpstreamReply};
 
 pub trait ByteStream: Send {
     type Error;
@@ -42,20 +43,58 @@ pub trait Adapter {
     ///
     /// 请求体读不出来、没配该模型的最大输出上限，或请求了不支持的计费档位或参数时，返回 `Self::Error`，不能按 0、默认值或其他模型估算。
     fn prepare(&self, body: &[u8]) -> Result<Prepared<Self::Meter>, Self::Error>;
+
+    /// 把 `Prepared::upstream_body` 里的模型名改成 `upstream_model`，其余字节和字段不变。
+    /// 每个候选渠道调用上游之前各调用一次，`upstream_body` 本身不被改写。
+    ///
+    /// # Errors
+    ///
+    /// 请求体读不出来，或里面没有模型名可改时返回 `Self::Error`，不能原样放行。
+    fn rewrite_model(
+        &self,
+        upstream_body: &[u8],
+        upstream_model: &ModelId,
+    ) -> Result<Vec<u8>, Self::Error>;
 }
 
 pub trait Upstream {
     type Error;
     type Body: ByteStream;
 
-    /// 非 2xx 不算错误，状态码放在 `UpstreamReply::status`。
+    /// 把 `call` 返回的错误归类。
+    fn no_response(&self, error: &Self::Error) -> NoResponse;
+
+    /// 走 `channel` 指定的渠道。非 2xx 不算错误，状态码放在 `UpstreamReply::status`。
     ///
     /// # Errors
     ///
-    /// 收到响应头之前失败（连接失败、超时）时返回 `Self::Error`。
+    /// 没有登记这个渠道，或收到响应头之前失败（连接失败、超时）时返回 `Self::Error`。
     fn call(
         &self,
+        channel: &ChannelId,
         body: Vec<u8>,
         streaming: bool,
     ) -> impl core::future::Future<Output = Result<UpstreamReply<Self::Body>, Self::Error>> + Send;
+}
+
+/// 按客户类型给候选渠道排序。纯计算，不读时钟，不访问存储。
+pub trait ChannelRanker {
+    /// 返回按优先级从高到低排列的渠道，只含 `candidates` 里的渠道，不重复。
+    /// `candidates` 为空时返回空列表，否则返回的列表不为空：
+    /// - `CustomerType::Cheapest`：不看稳定与速度，按 `price` 从低到高。
+    /// - `CustomerType::Stable`：只留稳定（`requests` 不少于 20 且 `failures` 不超过
+    ///   `requests` 的 1%）且 `output_tokens_per_second` 不低于 `averages` 的渠道，按 `price` 从低到高。
+    /// - `CustomerType::Quality`：稳定、`ttft_p50_millis` 不高于 `averages`、
+    ///   `output_tokens_per_second` 不低于 `averages` 的渠道，先按首字延迟从低到高、再按输出速度从高到低，不看 `price`。
+    ///
+    /// 速度或首字延迟是 `None` 的渠道，以及 `averages` 里对应项是 `None` 时，该项要求视为不满足。
+    /// 第一档没有合格渠道时，`Stable` 和 `Quality` 先放宽到只要求稳定，再放宽到全部候选，放宽后的排序规则不变。
+    /// `price` 相同时先按 `ChannelId` 的字符串升序，结果固定。
+    fn rank(
+        &self,
+        customer: CustomerType,
+        model: &ModelId,
+        candidates: &[ChannelCandidate],
+        averages: &ModelAverages,
+    ) -> Vec<ChannelId>;
 }

@@ -1,4 +1,4 @@
-use kernel::model::{AccountId, KeyId, UnixMillis};
+use kernel::model::{AccountId, CustomerType, KeyId, UnixMillis};
 
 use crate::errors::KeyLifecycleError;
 use crate::model::{Admission, IssuedKey, KeyLimit, Principal, RequestsPerMinute};
@@ -74,4 +74,19 @@ pub trait KeyLifecycle {
         &self,
         key: &KeyId,
     ) -> impl core::future::Future<Output = Result<(), KeyLifecycleError<Self::Error>>> + Send;
+}
+
+/// 读账户设置。客户类型按账户保存，账户下所有 key 统一，不按 key、不按请求。
+pub trait CustomerTypes {
+    type Error;
+
+    /// 账户没设置过客户类型时返回 `CustomerType::Stable`。
+    ///
+    /// # Errors
+    ///
+    /// 读取失败时返回 `Self::Error`，不能当成默认类型。
+    fn customer_type(
+        &self,
+        account: &AccountId,
+    ) -> impl core::future::Future<Output = Result<CustomerType, Self::Error>> + Send;
 }

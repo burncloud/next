@@ -6,14 +6,18 @@ use core::time::Duration;
 use std::sync::Mutex;
 
 use billing::errors::{BillingRejection, WalletError};
-use billing::model::{HoldId, ModelUsage, PendingHold, TokenUsage};
+use billing::model::{
+    HoldId, ModelUsage, PendingHold, PricingBasis, SellingPriceVersionId, TokenPrices, TokenUsage,
+};
 use billing::ports::Pricing;
-use kernel::model::{AccountId, Currency, KeyId, ModelId, Money, RequestId, UnixMillis};
+use kernel::model::{
+    AccountId, ChannelId, Currency, CustomerType, KeyId, ModelId, Money, RequestId, UnixMillis,
+};
 use router::ports::ByteStream;
 use runtime::errors::{ReconcileError, Rejection};
 use runtime::events::{
-    ActualCost, Fault, MeterFailed, SettlementCapped, Shortfall, Stage, UsageUnreadable,
-    UsageUnreadableRatio,
+    ActualCost, ChannelFailed, ChannelFailure, Fault, MeterFailed, SettlementCapped, Shortfall,
+    Stage, UsageUnreadable, UsageUnreadableRatio,
 };
 use runtime::model::{ReconcileQuote, Reply, Suspended};
 use runtime::ports::{Gateway, PriceSource, Reconciliation, Report, RequestIds, Spawn};
@@ -195,7 +199,12 @@ impl PriceSource for Source {
     type Prices = Prices;
     type Error = ();
 
-    fn snapshot(&self) -> impl Future<Output = Result<Self::Prices, Self::Error>> + Send {
+    fn snapshot(
+        &self,
+        _channel: &ChannelId,
+        _model: &ModelId,
+        _at: UnixMillis,
+    ) -> impl Future<Output = Result<Self::Prices, Self::Error>> + Send {
         core::future::ready(if self.0 { Err(()) } else { Ok(Prices) })
     }
 }
@@ -251,6 +260,13 @@ impl Report for Reporter {
         assert_eq!(event.held.currency, Currency::Usd);
     }
 
+    fn channel_failed(&self, event: &ChannelFailed) {
+        assert_eq!(
+            (event.channel.0.as_str(), event.failure),
+            ("ch-a", ChannelFailure::RateLimited)
+        );
+    }
+
     fn fault(&self, fault: &Fault) {
         assert_eq!((fault.stage, fault.detail.as_str()), (Stage::Prices, ""));
     }
@@ -269,9 +285,15 @@ fn usage(model: &str, input_tokens: u64) -> ModelUsage {
 
 #[test]
 fn missing_or_zero_price_is_rejected() {
-    assert!(matches!(poll_once(Source(true).snapshot()), Some(Err(()))));
+    let channel = ChannelId(String::from("ch-a"));
+    let model = ModelId(String::from("m"));
+    let at = UnixMillis(7);
     assert!(matches!(
-        poll_once(Source(false).snapshot()),
+        poll_once(Source(true).snapshot(&channel, &model, at)),
+        Some(Err(()))
+    ));
+    assert!(matches!(
+        poll_once(Source(false).snapshot(&channel, &model, at)),
         Some(Ok(Prices))
     ));
     let prices = Prices;
@@ -314,9 +336,38 @@ fn hold(id: &str, account: &str, request: &str, at: u64, minor: u64) -> PendingH
 
 fn pending_of(item: &Suspended) -> &PendingHold {
     match item {
-        Suspended::UsageUnreadable(pending)
+        Suspended::UsageUnreadable { pending, .. }
         | Suspended::ReleaseUnfinished(pending)
         | Suspended::SettleUnfinished { pending, .. } => pending,
+    }
+}
+
+fn basis_of(item: &Suspended) -> Option<&PricingBasis> {
+    match item {
+        Suspended::UsageUnreadable { basis, .. } | Suspended::SettleUnfinished { basis, .. } => {
+            Some(basis)
+        }
+        Suspended::ReleaseUnfinished(_) => None,
+    }
+}
+
+fn prices(input: u64, cached: u64, output: u64) -> TokenPrices {
+    TokenPrices {
+        input: usd(input),
+        cached_input: usd(cached),
+        output: usd(output),
+    }
+}
+
+fn basis(channel: &str) -> PricingBasis {
+    PricingBasis {
+        channel: ChannelId(String::from(channel)),
+        model: ModelId(String::from("m")),
+        price: SellingPriceVersionId(String::from("sp-1")),
+        cost: prices(100, 20, 40),
+        selling: prices(105, 21, 42),
+        customer: CustomerType::Stable,
+        at: UnixMillis(5),
     }
 }
 
@@ -366,7 +417,7 @@ fn apply_settle(
             ReconcileQuote::Priced(priced) if priced == *amount => priced_ok(held, priced),
             ReconcileQuote::Priced(_) => Err(ReconcileError::AmountChanged),
         },
-        Suspended::UsageUnreadable(_) => match quote {
+        Suspended::UsageUnreadable { .. } => match quote {
             ReconcileQuote::Missing => Err(ReconcileError::MissingPrice),
             ReconcileQuote::Zero => Err(ReconcileError::ZeroPrice),
             ReconcileQuote::Priced(priced) => priced_ok(held, priced),
@@ -383,7 +434,7 @@ fn apply_release(
     let index = locate(rows, pending)?;
     match &rows[index] {
         Suspended::SettleUnfinished { .. } => Err(ReconcileError::WrongAction),
-        Suspended::UsageUnreadable(_) | Suspended::ReleaseUnfinished(_) => {
+        Suspended::UsageUnreadable { .. } | Suspended::ReleaseUnfinished(_) => {
             rows.remove(index);
             Ok(())
         }
@@ -445,9 +496,16 @@ fn sample_books() -> Books {
         Suspended::SettleUnfinished {
             pending: hold("s", "b", "rs", 20, 40),
             amount: usd(15),
+            basis: basis("ch-b"),
         },
-        Suspended::UsageUnreadable(hold("u", "a", "ru", 10, 50)),
-        Suspended::UsageUnreadable(hold("v", "a", "rv", 11, 30)),
+        Suspended::UsageUnreadable {
+            pending: hold("u", "a", "ru", 10, 50),
+            basis: basis("ch-a"),
+        },
+        Suspended::UsageUnreadable {
+            pending: hold("v", "a", "rv", 11, 30),
+            basis: basis("ch-a"),
+        },
         Suspended::ReleaseUnfinished(hold("r", "a", "rr", 15, 7)),
     ]))
 }
@@ -580,4 +638,26 @@ fn reconciliation_keeps_the_hold_id() {
     release_is(&books, &release, Ok(()));
     assert_eq!(rows_of(&books), Vec::new());
     release_is(&books, &unreadable, Err(ReconcileError::NotSuspended));
+}
+
+#[test]
+fn channel_failed_names_the_channel_and_why_it_was_skipped() {
+    let event = ChannelFailed {
+        request: RequestId(String::from("r")),
+        channel: ChannelId(String::from("ch-a")),
+        failure: ChannelFailure::RateLimited,
+        at: UnixMillis(7),
+    };
+    Reporter.channel_failed(&event);
+    assert_ne!(ChannelFailure::ConnectFailed, ChannelFailure::TimedOut);
+}
+
+#[test]
+fn suspended_holds_carry_the_basis_of_the_channel_that_served_them() {
+    let rows = rows_of(&sample_books());
+    let channels: Vec<Option<&str>> = rows
+        .iter()
+        .map(|item| basis_of(item).map(|found| found.channel.0.as_str()))
+        .collect();
+    assert_eq!(channels, [Some("ch-a"), Some("ch-a"), None, Some("ch-b")]);
 }

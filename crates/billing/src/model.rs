@@ -1,5 +1,6 @@
 use kernel::model::{
-    AccountId, ChannelId, CreditId, KeyId, ModelId, Money, PlatformId, RequestId, UnixMillis,
+    AccountId, ChannelId, CreditId, CustomerType, KeyId, ModelId, Money, PlatformId, RequestId,
+    UnixMillis,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,6 +47,23 @@ pub struct Entry {
     pub key: Option<KeyId>,
     pub direction: Direction,
     pub amount: Money,
+    pub at: UnixMillis,
+    /// `Wallet::settle` 产生的分录必须是 `Some`，值与传给 `settle` 的 `basis` 相同；入账和冻结产生的分录是 `None`。
+    pub basis: Option<PricingBasis>,
+}
+
+/// 一笔结算按什么价算出来的。`channel` 是实际开始返回 2xx 响应头的渠道，`model` 是官网模型名。
+/// `price` 是该渠道在 `at` 时刻生效的售价版本，官网价版本和折扣版本从它反查。
+/// `cost` 和 `selling` 是该版本里的进价和售价，必须与版本上的字段一致；售价约定为进价加百分之五，由实现仓库写入，本类型不计算。
+/// `at` 是请求到达时刻，不是结算时刻。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PricingBasis {
+    pub channel: ChannelId,
+    pub model: ModelId,
+    pub price: SellingPriceVersionId,
+    pub cost: TokenPrices,
+    pub selling: TokenPrices,
+    pub customer: CustomerType,
     pub at: UnixMillis,
 }
 
@@ -114,14 +132,14 @@ pub enum DiscountScope {
     Channel,
 }
 
-/// 与 `TokenUsage` 对齐的 token 单价。
+/// 与 `TokenUsage` 对齐的三类 token 单价。每项都是每百万 token 的价格，金额是 `Money` 的整数最小单位，币种是 `USD`，不用浮点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TokenPrices {
-    /// 不含缓存命中的输入 token 单价。
+    /// 不含缓存命中的输入 token 单价，每百万 token。
     pub input: Money,
-    /// 命中缓存的输入 token 单价。
+    /// 命中缓存的输入 token 单价，每百万 token。
     pub cached_input: Money,
-    /// 含推理 token 的输出 token 单价。
+    /// 含推理 token 的输出 token 单价，每百万 token。
     pub output: Money,
 }
 
@@ -147,13 +165,16 @@ pub struct DiscountVersion {
     pub origin: VersionOrigin,
 }
 
-/// 售价版本。查询键是（`channel`，`model`）。`prices` 是单价，不在这里用官网价乘折扣。
+/// 售价版本。查询键是（`channel`，`model`）。`cost` 是该渠道的进价，`selling` 是对外售价。
+/// 售价约定每一项都是进价加百分之五；本契约不计算、不取整，由实现仓库在生成版本时写入。
+/// 官网价版本和折扣版本只作来源追溯，不在这里相乘。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SellingPriceVersion {
     pub id: SellingPriceVersionId,
     pub channel: ChannelId,
     pub model: ModelId,
-    pub prices: TokenPrices,
+    pub cost: TokenPrices,
+    pub selling: TokenPrices,
     pub effective_at: UnixMillis,
     pub official: OfficialPriceVersionId,
     pub discount: DiscountVersionId,
