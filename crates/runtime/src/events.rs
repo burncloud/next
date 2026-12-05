@@ -87,7 +87,7 @@ pub enum ChannelFailure {
     RateLimited,
 }
 
-/// 一个候选渠道失败，原因见 `ChannelFailure`。每个失败的候选都发一次，包括最后一个；之后还有下一个候选就换渠道，没有就按没有渠道可用处理。失败的尝试不计费。
+/// 一个已登记的候选渠道失败，原因见 `ChannelFailure`。每个失败的候选都发一次，包括最后一个；之后还有下一个候选就换渠道，没有就按没有渠道可用处理。失败的尝试不计费。未登记的渠道不在这里，按内部失败处理。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChannelFailed {
     pub request: RequestId,

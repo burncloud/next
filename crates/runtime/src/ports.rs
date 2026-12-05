@@ -23,7 +23,7 @@ pub trait Gateway {
     /// 上游正常结束指 `ByteStream` 返回 `None` 且 `UsageMeter::ended` 为真。结局只有一个：
     /// - 读到用量：用这笔 `HoldId` 按真实用量 `settle`；实际费用超过冻结额或计价溢出时按冻结额封顶结算，并发 `SettlementCapped` 与 `Shortfall`。上游没有正常结束但读到了用量，也这样结算。
     /// - 上游正常结束但读不到用量：不 `release`、不按 0 也不按冻结额结算，冻结挂起等对账，发 `UsageUnreadable`，照常返回响应体。这条进入 `Suspended::UsageUnreadable`，并带上实际渠道的 `PricingBasis`。
-    /// - 响应头之前失败（用 `Upstream::no_response` 归类为 `ChannelFailure::ConnectFailed` 或 `TimedOut`）、5xx 或 429：发 `ChannelFailed` 并换下一个渠道，换渠道期间冻结一直保留，只有候选耗尽才用这笔 `HoldId` `release`。第一个返回 2xx 响应头的渠道就是实际渠道。客户端 4xx 和其余非 2xx、非 5xx、非 429 的状态不换渠道，原样返回并 `release`。响应头发给客户端之后不再换渠道。
+    /// - 已登记渠道在响应头之前失败（用 `Upstream::no_response` 归类为 `ChannelFailure::ConnectFailed` 或 `TimedOut`）、或响应头是 5xx、429：发 `ChannelFailed`；之后还有下一个候选就换渠道，换渠道期间冻结一直保留。最后一个候选返回 5xx 或 429 时，仍发 `ChannelFailed`，然后用这笔 `HoldId` `release`，并把该上游状态作为 `Reply` 返回，不当成编排失败。全部候选都在响应头之前失败时，用这笔 `HoldId` `release`，作为 `Self::Error` 返回。第一个返回 2xx 响应头的渠道就是实际渠道。客户端 4xx 和其余非 2xx、非 5xx、非 429 的状态不换渠道，原样返回并 `release`。响应头发给客户端之后不再换渠道。未登记的渠道不得调用 `Upstream::no_response`，也不得发 `ChannelFailed`，按内部失败处理（发 `Fault`）。
     /// - 上游没有正常结束且没有用量：用这笔 `HoldId` `release`，不扣费。2xx 且 meter 的 `feed` 已报错时，释放之外再发 `MeterFailed`。
     ///
     /// 调用方丢弃 `Reply::body`（客户端断开）时，读完上游的任务交给 `Spawn`，不能因丢弃而取消，按上面的结局处理。结算或释放没有完成时，冻结留给对账：结算没有完成进入 `Suspended::SettleUnfinished`（同样带 `PricingBasis`），释放没有完成进入 `Suspended::ReleaseUnfinished`。显式动作只走 `Reconciliation`，并且必须交回原来的 `HoldId`。
@@ -92,7 +92,7 @@ pub trait Report: Send + Sync + 'static {
     /// 上游没有正常结束，且 meter 的 `feed` 已报错。释放冻结，不扣费。
     fn meter_failed(&self, event: &MeterFailed);
 
-    /// 一个候选渠道失败：响应头之前连接失败或超时，或响应头是 5xx、429。每个失败的候选都发一次，包括最后一个；之后还有下一个候选就换渠道。
+    /// 一个已登记的候选渠道失败：响应头之前连接失败或超时，或响应头是 5xx、429。每个失败的候选都发一次，包括最后一个；之后还有下一个候选就换渠道。未登记的渠道不发本事件，按内部失败处理。
     fn channel_failed(&self, event: &ChannelFailed);
 
     /// 编排中的内部失败。
