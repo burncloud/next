@@ -84,9 +84,7 @@ fn decode_unicode_escape(bytes: &[u8], start: usize) -> Option<(char, usize)> {
     let first = parse_hex4(bytes, start)?;
     let mut next = start + 4;
     let ch = if (0xd800..=0xdbff).contains(&first) {
-        let Some(rest) = bytes.get(next..) else {
-            return None;
-        };
+        let rest = bytes.get(next..)?;
         if !rest.starts_with(b"\\u") {
             return None;
         }
