@@ -8,7 +8,7 @@ pub struct Reply<B> {
     pub body: B,
 }
 
-/// 显式结算时看到的价格。没有价格或价格为 0 不能拿去结算。金额是 `Money` 的整数最小单位，不用浮点。
+/// 显式结算时看到的价格。缺失价格（`Missing`）或单价为 0（`Zero`）均不得结算；对 `UsageUnreadable` 传入 0 金额的 `Priced` 亦按 `ZeroPrice` 拒绝，对已确认实际费用恰好为 0 的 `SettleUnfinished` 允许以相同的 `Priced(0)` 完成补结。金额是 `Money` 的整数最小单位，不用浮点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReconcileQuote {
     Missing,

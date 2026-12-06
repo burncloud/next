@@ -446,14 +446,14 @@ fn priced_ok(
         return Err(ReconcileError::ZeroPrice);
     }
     let floor = -i128::from(DEFAULT_USD_OVERDRAFT_LIMIT);
+    if i64::try_from(priced.minor_units).is_err() {
+        return Err(wallet_reject(BillingRejection::Overflow));
+    }
     if priced.minor_units > held.minor_units {
         let extra = i128::from(priced.minor_units - held.minor_units);
         let next = i128::from(balance) - extra;
         if next < floor {
             return Err(wallet_reject(BillingRejection::OverdraftLimitExceeded));
-        }
-        if i64::try_from(priced.minor_units).is_err() {
-            return Err(wallet_reject(BillingRejection::Overflow));
         }
         i64::try_from(next).map_err(|_| wallet_reject(BillingRejection::Overflow))
     } else {
@@ -782,6 +782,15 @@ fn reconciliation_overdraft_uses_current_balance_and_recovers_after_credit() {
         priced_ok(
             i64::MAX,
             usd(0),
+            usd(u64::try_from(i64::MAX).unwrap_or(0) + 1),
+            false
+        ),
+        Err(wallet_reject(BillingRejection::Overflow))
+    );
+    assert_eq!(
+        priced_ok(
+            0,
+            usd(50),
             usd(u64::try_from(i64::MAX).unwrap_or(0) + 1),
             false
         ),

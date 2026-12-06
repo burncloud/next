@@ -106,7 +106,7 @@ pub trait Report: Send + Sync + 'static {
 /// 列出挂起的冻结，并带着原来的 `HoldId` 显式结算或释放。
 ///
 /// 本接口不接受时间上界，列出时不自动结算或释放。定时扫描器按每 10 分钟一轮、以 `pending.created_at` 为起算时刻执行，并严格按「先查用量、再判释放」顺序处理：
-/// - 创建超过 1 小时：先检查该冻结是否已有 `Suspended::SettleUnfinished` 金额，或能从上游/持久化结算上下文读出实际用量；只要读得到用量（即使已超过 24 小时），必须带原 `HoldId` 与原 `PricingBasis` 补结，绝不自动释放；
+/// - 创建超过 1 小时：先检查该冻结是否已有 `Suspended::SettleUnfinished` 金额，或能从上游/持久化结算上下文读出实际用量；只要读得到用量（即使已超过 24 小时），必须带原 `HoldId` 与原 `PricingBasis` 补结，绝不自动释放（若已确认真实用量为 0 且原 `PricingBasis` 单价非零、算出费用为 0，扫描器直接调用 `Wallet::settle` 按 0 结算并退回全部冻结额，不经 `ReconcileQuote::Zero` 路径拒绝）；
 /// - 创建超过 1 小时但不到 24 小时且仍读不到用量：保持挂起，不动钱；
 /// - 创建超过 24 小时且先查用量后仍确认读不到用量（仅限 `Suspended::UsageUnreadable`）：原子执行释放并触发 `HoldExpiredReleased` 告警；
 /// - `Suspended::SettleUnfinished` 即使超过 24 小时也不得自动释放，只持续告警等待充值或人工补结。账本只插入，不改已有行；只使用 `USD`。
@@ -126,7 +126,7 @@ pub trait Reconciliation: Send + Sync + 'static {
 
     /// 显式结算。必须把 `pending.hold` 原样交给 `Wallet::settle`，并带上同一条的账户和请求。不能只按账户和请求结算。`Wallet::settle` 的 `basis` 取名单里匹配到的那一条（`UsageUnreadable` 或 `SettleUnfinished`）自带的 `basis`，原样交出，不由调用方传入。
     ///
-    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格（`ReconcileQuote::Missing`）或单价为 0（`ReconcileQuote::Zero`）时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。对 `UsageUnreadable`，传入 `ReconcileQuote::Priced` 且金额为 0 也返回 `ZeroPrice`；对已确认实际用量的 `SettleUnfinished`，`ReconcileQuote::Priced` 只能等于名单上记录的金额（若当时确认的实际费用恰好为 0 且因存储失败落入 `SettleUnfinished`，允许按相同的 `Priced(0)` 完成补结，不死锁）。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按当前余额与负余额下限原子判定；对于原为 `UsageUnreadable` 的项，收到合法的 `Priced(amount)` 后，实现必须在调用 `Wallet::settle` 前（或至少在返回 `OverdraftLimitExceeded` 与 `WalletError::Storage` 等可重试失败前）将该项原子持久化转为 `Suspended::SettleUnfinished { pending, amount, basis }`（保留已确认金额与原 `PricingBasis`，并与并发的 24 小时自动释放互斥竞争同一状态转换），防止任何透支拒结或临时存储故障后被扫描器误释放丢失已确认费用。同 `Wallet::settle`，补结不因密钥 `KeyCap` 拒结，完整结算金额计入该密钥累计花费以限制其后续新冻结。`ReleaseUnfinished` 不能改成结算。
+    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格（`ReconcileQuote::Missing`）或单价为 0（`ReconcileQuote::Zero`）时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。对 `UsageUnreadable`，人工通过本接口传入 `ReconcileQuote::Priced` 且金额为 0 仍返回 `ZeroPrice`（防误传 0 额；若扫描器依据真实用量与原非零 `PricingBasis` 算出 0 费用，按上方扫描器规则直接调用 `Wallet::settle` 结算为 0 并退回冻结）；对已确认实际用量的 `SettleUnfinished`，`ReconcileQuote::Priced` 只能等于名单上记录的金额（若当时确认的实际费用恰好为 0 且因存储失败落入 `SettleUnfinished`，允许按相同的 `Priced(0)` 完成补结，不死锁）。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按当前余额与负余额下限原子判定；对于原为 `UsageUnreadable` 的项，收到合法的 `Priced(amount)`（且金额在账本 `i64::MAX` 可表示范围内）后，实现必须在调用 `Wallet::settle` 前（或至少在返回 `OverdraftLimitExceeded` 与 `WalletError::Storage` 等可重试失败前）将该项原子持久化转为 `Suspended::SettleUnfinished { pending, amount, basis }`（保留已确认金额与原 `PricingBasis`，并与并发的 24 小时自动释放互斥竞争同一状态转换），防止任何透支拒结或临时存储故障后被扫描器误释放丢失已确认费用。同 `Wallet::settle`，补结不因密钥 `KeyCap` 拒结，完整结算金额计入该密钥累计花费以限制其后续新冻结。`ReleaseUnfinished` 不能改成结算。
     ///
     /// # Errors
     ///
