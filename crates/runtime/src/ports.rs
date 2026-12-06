@@ -139,7 +139,7 @@ pub trait Reconciliation: Send + Sync + 'static {
 
     /// 显式释放，不扣费。必须把 `pending.hold` 原样交给 `Wallet::release`。
     ///
-    /// `Suspended::ReleaseUnfinished` 和 `Suspended::UsageUnreadable` 可以释放。`Suspended::SettleUnfinished` 不能改成释放（即使超过 24 小时也只能持续告警并等待补结，不得自动释放）。定时扫描器对创建超过 24 小时的冻结，必须先尝试恢复实际用量；仅在确认仍读不到用量且仍处于 `Suspended::UsageUnreadable`（并非仍在读取上游或已有金额待补结）时才可调用释放，并在状态转换与钱包层与并发 `settle` 通过 `HoldId` 原子互斥；若并发结算或释放已先完成（`AlreadySettled` / `AlreadyReleased`），则从挂起名单移除且不再触发 `HoldExpiredReleased`。上游未正常结束且实际用量与断开估算用量均缺失时，网关已经释放，那些冻结不经过本方法；若客户端断开但上游正常结束且两者皆缺失，冻结仍进入 `Suspended::UsageUnreadable`。
+    /// `Suspended::ReleaseUnfinished` 和 `Suspended::UsageUnreadable` 可以释放。`Suspended::SettleUnfinished` 不能改成释放（即使超过 24 小时也只能持续告警并等待补结，不得自动释放）。定时扫描器仅在以下两种情形可对 `Suspended::UsageUnreadable` 调用释放：（1）创建超过 1 小时且已核实真实用量为 0（在原非零 `PricingBasis` 下算出费用为 0），无扣费退回冻结且不发 `HoldExpiredReleased`；（2）创建超过 24 小时且先查用量后仍确认读不到用量（并非仍在读取上游或已有金额待补结），释放成功后触发 `HoldExpiredReleased` 告警。两类路径均在状态转换与钱包层与并发 `settle` 通过 `HoldId` 原子互斥；若并发结算或释放已先完成（`AlreadySettled` / `AlreadyReleased`），则从挂起名单移除且不再触发 `HoldExpiredReleased`。上游未正常结束且实际用量与断开估算用量均缺失时，网关已经释放，那些冻结不经过本方法；若客户端断开但上游正常结束且两者皆缺失，冻结仍进入 `Suspended::UsageUnreadable`。
     ///
     /// # Errors
     ///
