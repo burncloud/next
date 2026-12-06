@@ -12,13 +12,14 @@ use billing::model::{
 };
 use billing::ports::{Pricing, Quoted, Wallet};
 use kernel::model::{
-    AccountId, ChannelId, Currency, CustomerType, KeyId, ModelId, Money, RequestId, UnixMillis,
+    AccountId, ChannelId, Currency, CustomerType, KeyId, ModelId, Money, RequestId, SignedMoney,
+    UnixMillis,
 };
 use router::ports::ByteStream;
 use runtime::errors::{ReconcileError, Rejection};
 use runtime::events::{
-    ActualCost, ChannelFailed, ChannelFailure, Fault, MeterFailed, SettlementCapped, Shortfall,
-    Stage, UsageUnreadable, UsageUnreadableRatio,
+    ActualCost, ChannelFailed, ChannelFailure, Fault, HoldExpiredReleased, MeterFailed,
+    SettlementCapped, Shortfall, Stage, UsageUnreadable, UsageUnreadableRatio,
 };
 use runtime::model::{ReconcileQuote, Reply, Suspended};
 use runtime::ports::{Gateway, PriceSource, Reconciliation, Report, RequestIds, Spawn};
@@ -158,11 +159,21 @@ fn events_carry_account_and_actual_cost() {
         attempts: 1,
         detail: String::new(),
     };
+    let expired = HoldExpiredReleased {
+        hold: HoldId(String::from("h-exp")),
+        request: unreadable.request.clone(),
+        account: unreadable.account.clone(),
+        key: unreadable.key.clone(),
+        held,
+        created_at: UnixMillis(1),
+        released_at: UnixMillis(86_400_002),
+    };
     let report = Reporter;
     report.usage_unreadable(&unreadable);
     report.usage_unreadable_ratio(&ratio);
     report.settlement_capped(&capped, Shortfall::Overflow);
     report.meter_failed(&failed);
+    report.hold_expired_released(&expired);
     report.fault(&fault);
     assert!(matches!(Shortfall::Minor(2), Shortfall::Minor(2)));
     assert!(matches!(
@@ -288,6 +299,13 @@ impl Report for Reporter {
         assert_eq!(
             (event.channel.0.as_str(), event.failure),
             ("ch-a", ChannelFailure::RateLimited)
+        );
+    }
+
+    fn hold_expired_released(&self, event: &HoldExpiredReleased) {
+        assert_eq!(
+            (event.hold.0.as_str(), event.held.minor_units),
+            ("h-exp", 10)
         );
     }
 
@@ -420,8 +438,8 @@ fn priced_ok(held: Money, priced: Money) -> Result<(), ReconcileError<()>> {
     if priced.minor_units == 0 {
         return Err(ReconcileError::ZeroPrice);
     }
-    if priced.minor_units > held.minor_units {
-        return Err(wallet_reject(BillingRejection::SettlementExceedsHold));
+    if priced.minor_units.saturating_sub(held.minor_units) > 5_000_000_000 {
+        return Err(wallet_reject(BillingRejection::OverdraftLimitExceeded));
     }
     Ok(())
 }
@@ -619,16 +637,16 @@ fn reconciliation_keeps_the_hold_id() {
     settle_is(
         &books,
         &unreadable,
-        ReconcileQuote::Priced(usd(51)),
-        Err(wallet_reject(BillingRejection::SettlementExceedsHold)),
+        ReconcileQuote::Priced(usd(5_000_000_051)),
+        Err(wallet_reject(BillingRejection::OverdraftLimitExceeded)),
     );
     let mut raised = unreadable.clone();
     raised.amount = usd(80);
     settle_is(
         &books,
         &raised,
-        ReconcileQuote::Priced(usd(60)),
-        Err(wallet_reject(BillingRejection::SettlementExceedsHold)),
+        ReconcileQuote::Priced(usd(5_000_000_060)),
+        Err(wallet_reject(BillingRejection::OverdraftLimitExceeded)),
     );
     settle_is(
         &books,
@@ -708,7 +726,7 @@ impl Wallet for Recorder {
         &self,
         _account: &AccountId,
         _currency: Currency,
-    ) -> impl Future<Output = Result<Money, WalletError<Self::Error>>> + Send {
+    ) -> impl Future<Output = Result<SignedMoney, WalletError<Self::Error>>> + Send {
         core::future::pending()
     }
 

@@ -5,7 +5,7 @@ use core::task::{Context, Poll, Waker};
 
 use kernel::model::{
     AccountId, ChannelId, CreditId, Currency, CustomerType, KeyId, ModelId, Money, PlatformId,
-    RequestId, UnixMillis,
+    RequestId, SignedMoney, UnixMillis,
 };
 
 use billing::errors::{
@@ -16,7 +16,7 @@ use billing::model::{
     Credited, Direction, DiscountRatio, DiscountScope, DiscountVersion, DiscountVersionId, Entry,
     EntryRef, HoldId, KeyCap, LedgerAccount, ModelUsage, OfficialPriceVersion,
     OfficialPriceVersionId, Opened, PendingHold, PricingBasis, SellingPriceVersion,
-    SellingPriceVersionId, TokenPrices, TokenUsage, VersionOrigin,
+    SellingPriceVersionId, TokenPrices, TokenUsage, VersionOrigin, DEFAULT_USD_OVERDRAFT_LIMIT,
 };
 use billing::ports::{Funding, Ledger, PriceVersions, Pricing, Wallet};
 
@@ -46,7 +46,7 @@ impl Wallet for Stub {
         &self,
         _account: &AccountId,
         _currency: Currency,
-    ) -> impl Future<Output = Result<Money, WalletError<Self::Error>>> + Send {
+    ) -> impl Future<Output = Result<SignedMoney, WalletError<Self::Error>>> + Send {
         core::future::pending()
     }
 
@@ -152,7 +152,7 @@ fn rejection_code(reason: BillingRejection) -> u8 {
         BillingRejection::LimitExceeded => 2,
         BillingRejection::CurrencyMismatch => 3,
         BillingRejection::HoldNotFound => 4,
-        BillingRejection::SettlementExceedsHold => 5,
+        BillingRejection::OverdraftLimitExceeded => 5,
         BillingRejection::AlreadySettled => 6,
         BillingRejection::AlreadyReleased => 7,
         BillingRejection::Unbalanced => 8,
@@ -210,8 +210,15 @@ fn wallet_ledger_and_pricing_signatures_are_usable() {
         ModelId(String::from("GPT-4o"))
     );
     assert_eq!(rejection_code(BillingRejection::DuplicateRequest), 1);
+    assert_eq!(rejection_code(BillingRejection::OverdraftLimitExceeded), 5);
     assert_eq!(rejection_code(BillingRejection::HoldMismatch), 10);
     assert_eq!(rejection_code(BillingRejection::UnsupportedCurrency), 11);
+    assert_eq!(DEFAULT_USD_OVERDRAFT_LIMIT, 5_000_000_000);
+    let negative = SignedMoney {
+        currency: Currency::Usd,
+        minor_units: -5_000_000_000,
+    };
+    assert_eq!(negative.minor_units, -5_000_000_000);
     assert_ne!(
         BillingRejection::UnsupportedCurrency,
         BillingRejection::CurrencyMismatch

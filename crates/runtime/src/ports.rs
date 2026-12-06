@@ -7,8 +7,8 @@ use router::ports::ByteStream;
 
 use crate::errors::{ReconcileError, Rejection};
 use crate::events::{
-    ChannelFailed, Fault, MeterFailed, SettlementCapped, Shortfall, UsageUnreadable,
-    UsageUnreadableRatio,
+    ChannelFailed, Fault, HoldExpiredReleased, MeterFailed, SettlementCapped, Shortfall,
+    UsageUnreadable, UsageUnreadableRatio,
 };
 use crate::model::{ReconcileQuote, Reply, Suspended};
 
@@ -21,10 +21,11 @@ pub trait Gateway {
     /// `Admission::Throttled`，或同一 `RequestId` 已经冻结或结算过时，不再冻结、不再调用上游。
     ///
     /// 上游正常结束指 `ByteStream` 返回 `None` 且 `UsageMeter::ended` 为真。结局只有一个：
-    /// - 读到用量：用这笔 `HoldId` 按真实用量 `settle`；实际费用超过冻结额或计价溢出时按冻结额封顶结算，并发 `SettlementCapped` 与 `Shortfall`。上游没有正常结束但读到了用量，也这样结算。
-    /// - 上游正常结束但读不到用量：不 `release`、不按 0 也不按冻结额结算，冻结挂起等对账，发 `UsageUnreadable`，照常返回响应体。这条进入 `Suspended::UsageUnreadable`，并带上实际渠道的 `PricingBasis`。
+    /// - 读到上游实际用量：用这笔 `HoldId` 按实际金额 `Wallet::settle`，不再按冻结额封顶，允许可用余额进入小额负余额（USD 默认下限 `-$5.00`）；若超负余额下限返回 `OverdraftLimitExceeded`，冻结保持挂起并报 `Fault` 告警，待充值后由扫描器或人工补结。仅当计价本身溢出或币种不一致无法算出结算金额时，按冻结额封顶并发 `SettlementCapped` 与 `Shortfall`。上游没有正常结束但读到了用量，也这样结算。
+    /// - 客户端已断开且读不到上游实际用量：若 `UsageMeter::generated_usage` 返回 `Some`（输入 token 加已生成输出 token），按该估算用量结算；尚未生成任何输出增量时，按下方正常结束或中断分支处理。
+    /// - 上游正常结束但读不到用量（且未走断开估算结算）：不 `release`、不按 0 也不按冻结额结算，冻结挂起等对账与定时扫描，发 `UsageUnreadable`，照常返回响应体。这条进入 `Suspended::UsageUnreadable`，并带上实际渠道的 `PricingBasis`。
     /// - 已登记渠道在响应头之前失败（用 `Upstream::no_response` 归类为 `ChannelFailure::ConnectFailed` 或 `TimedOut`）、或响应头是 5xx、429：发 `ChannelFailed`；之后还有下一个候选就换渠道，换渠道期间冻结一直保留。候选全部耗尽时，最后一个失败的候选同样发 `ChannelFailed`，并用这笔 `HoldId` `release`：只要有候选返回过 5xx 或 429（无论是最后一个候选返回 5xx/429，还是前面候选返回 5xx/429、后续候选都在响应头之前失败），都把最近一次收到的 5xx 或 429 上游响应作为 `Reply` 返回，不当成编排失败；仅当全部候选都在响应头之前失败、从未收到上游响应头时，才作为 `Self::Error` 返回。第一个返回 2xx 响应头的渠道就是实际渠道。客户端 4xx 和其余非 2xx、非 5xx、非 429 的状态不换渠道，原样返回并 `release`。响应头发给客户端之后不再换渠道。未登记的渠道不得调用 `Upstream::no_response`，也不得发 `ChannelFailed`，按内部失败处理（发 `Fault`）。
-    /// - 上游没有正常结束且没有用量：用这笔 `HoldId` `release`，不扣费。2xx 且 meter 的 `feed` 已报错时，释放之外再发 `MeterFailed`。
+    /// - 上游没有正常结束且没有用量（且未走断开估算结算）：用这笔 `HoldId` `release`，不扣费。2xx 且 meter 的 `feed` 已报错时，释放之外再发 `MeterFailed`。
     ///
     /// 调用方丢弃 `Reply::body`（客户端断开）时，读完上游的任务交给 `Spawn`，不能因丢弃而取消，按上面的结局处理。结算或释放没有完成时，冻结留给对账：结算没有完成进入 `Suspended::SettleUnfinished`（同样带 `PricingBasis`），释放没有完成进入 `Suspended::ReleaseUnfinished`。显式动作只走 `Reconciliation`，并且必须交回原来的 `HoldId`。
     ///
@@ -78,7 +79,7 @@ pub trait RequestIds: Send + Sync + 'static {
     fn next_id(&self) -> RequestId;
 }
 
-/// 首期由实现方写结构化日志：`usage_unreadable`、`usage_unreadable_ratio`、`settlement_capped`、`meter_failed`、`channel_failed` 和 `fault`。本 crate 不写日志。
+/// 首期由实现方写结构化日志：`usage_unreadable`、`usage_unreadable_ratio`、`settlement_capped`、`meter_failed`、`channel_failed`、`hold_expired_released` 和 `fault`。本 crate 不写日志。
 pub trait Report: Send + Sync + 'static {
     /// 上游正常结束但读不到用量。冻结挂起，不释放，不按 0 结算。
     fn usage_unreadable(&self, event: &UsageUnreadable);
@@ -86,7 +87,7 @@ pub trait Report: Send + Sync + 'static {
     /// 已决请求中读不出用量的比例升到阈值。
     fn usage_unreadable_ratio(&self, event: &UsageUnreadableRatio);
 
-    /// 实际费用超过冻结额、计价溢出，或币种不一致时，按冻结额封顶结算。
+    /// 计价溢出或币种不一致导致无法按实际金额结算时，按冻结额封顶结算。
     fn settlement_capped(&self, event: &SettlementCapped, shortfall: Shortfall);
 
     /// 上游没有正常结束，且 meter 的 `feed` 已报错。释放冻结，不扣费。
@@ -94,6 +95,9 @@ pub trait Report: Send + Sync + 'static {
 
     /// 一个已登记的候选渠道失败：响应头之前连接失败或超时，或响应头是 5xx、429。每个失败的已登记候选都发一次，包括最后一个（末位返回 5xx 或 429 时仍发本事件）；之后还有下一个候选就换渠道，候选耗尽时按 `Gateway::handle` 的终止规则释放冻结并返回。未登记的渠道不发本事件，按内部失败处理（发 `Fault`）。
     fn channel_failed(&self, event: &ChannelFailed);
+
+    /// 未结束冻结创建超过 24 小时仍读不到用量，由扫描器自动释放并告警。
+    fn hold_expired_released(&self, event: &HoldExpiredReleased);
 
     /// 编排中的内部失败。
     fn fault(&self, fault: &Fault);
@@ -118,11 +122,11 @@ pub trait Reconciliation: Send + Sync + 'static {
 
     /// 显式结算。必须把 `pending.hold` 原样交给 `Wallet::settle`，并带上同一条的账户和请求。不能只按账户和请求结算。`Wallet::settle` 的 `basis` 取名单里匹配到的那一条（`UsageUnreadable` 或 `SettleUnfinished`）自带的 `basis`，原样交出，不由调用方传入。
     ///
-    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格或价格为 0 时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。`SettleUnfinished` 的 `Priced` 只能等于名单上记录的金额。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。不向 `Wallet::settle` 提交大于名单里该条冻结额的金额。超额如何处置不在这里决定。`ReleaseUnfinished` 不能改成结算。比较用的冻结额是名单里匹配到的那一条，不是调用方传入的 `pending.amount`。
+    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格或价格为 0 时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。`SettleUnfinished` 的 `Priced` 只能等于名单上记录的金额。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按负余额下限判定；若补扣后低于负余额下限则返回 `BillingRejection::OverdraftLimitExceeded`，名单保留。`ReleaseUnfinished` 不能改成结算。
     ///
     /// # Errors
     ///
-    /// 账户和请求不在名单里时返回 `ReconcileError::NotSuspended`。`HoldId` 不符时返回 `ReconcileError::Wallet(WalletError::Rejected(BillingRejection::HoldMismatch))`，不结算、不释放。`ReleaseUnfinished` 返回 `ReconcileError::WrongAction`。`SettleUnfinished` 的 `Priced` 与名单金额不同时返回 `ReconcileError::AmountChanged`。没有价格、价格为 0 时，`UsageUnreadable` 与 `SettleUnfinished` 都返回 `ReconcileError::MissingPrice`、`ReconcileError::ZeroPrice`。非 `USD` 返回 `ReconcileError::Wallet(WalletError::Rejected(BillingRejection::CurrencyMismatch))`。大于名单里该条冻结额时返回 `BillingRejection::SettlementExceedsHold`。`HoldNotFound`、`UnsupportedCurrency`、`Overflow` 和存储失败放在 `ReconcileError::Wallet`。这些情况都不改名单。`AlreadySettled` 与 `AlreadyReleased` 表示这笔冻结在钱包里已经结束，该条不再挂起，之后不得再出现在 `suspended` 里。
+    /// 账户和请求不在名单里时返回 `ReconcileError::NotSuspended`。`HoldId` 不符时返回 `ReconcileError::Wallet(WalletError::Rejected(BillingRejection::HoldMismatch))`，不结算、不释放。`ReleaseUnfinished` 返回 `ReconcileError::WrongAction`。`SettleUnfinished` 的 `Priced` 与名单金额不同时返回 `ReconcileError::AmountChanged`。没有价格、价格为 0 时，`UsageUnreadable` 与 `SettleUnfinished` 都返回 `ReconcileError::MissingPrice`、`ReconcileError::ZeroPrice`。非 `USD` 返回 `ReconcileError::Wallet(WalletError::Rejected(BillingRejection::CurrencyMismatch))`。超过负余额下限时返回 `BillingRejection::OverdraftLimitExceeded`。`HoldNotFound`、`UnsupportedCurrency`、`Overflow` 和存储失败放在 `ReconcileError::Wallet`。这些情况都不改名单。`AlreadySettled` 与 `AlreadyReleased` 表示这笔冻结在钱包里已经结束，该条不再挂起，之后不得再出现在 `suspended` 里。
     fn settle(
         &self,
         pending: &PendingHold,

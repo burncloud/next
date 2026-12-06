@@ -1,5 +1,6 @@
 /// 钱包或账本业务拒绝的原因。
 ///
+/// `OverdraftLimitExceeded`：实际结算金额超过冻结额且从可用余额补扣后将低于允许的小额负余额下限（USD 默认为 `-$5.00`，即 `-5_000_000_000` 纳单位）。冻结保持未结束并告警，待充值后补结。
 /// `UnsupportedCurrency`：结算依据（`PricingBasis`）中的单价含不受支持的币种（非 `USD`，含全非 `USD` 或混用币种）。
 /// `Overflow`：金额相加溢出，或结算依据（`PricingBasis`）的时刻 `at` 或任一单价超出可表示范围（超过 `i64::MAX`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -9,7 +10,7 @@ pub enum BillingRejection {
     LimitExceeded,
     CurrencyMismatch,
     HoldNotFound,
-    SettlementExceedsHold,
+    OverdraftLimitExceeded,
     AlreadySettled,
     AlreadyReleased,
     Unbalanced,

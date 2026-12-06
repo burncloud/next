@@ -1,3 +1,4 @@
+use billing::model::HoldId;
 use kernel::model::{AccountId, ChannelId, KeyId, Money, RequestId, UnixMillis};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -94,4 +95,23 @@ pub struct ChannelFailed {
     pub channel: ChannelId,
     pub failure: ChannelFailure,
     pub at: UnixMillis,
+}
+
+/// 未结束冻结创建超过 24 小时仍读不到用量，由定时扫描器自动释放并告警。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HoldExpiredReleased {
+    /// 被释放的冻结归属令牌。
+    pub hold: HoldId,
+    /// 请求标识。
+    pub request: RequestId,
+    /// 账户标识。
+    pub account: AccountId,
+    /// 密钥标识。
+    pub key: KeyId,
+    /// 释放的冻结金额。
+    pub held: Money,
+    /// 冻结创建时刻。
+    pub created_at: UnixMillis,
+    /// 自动释放时刻。
+    pub released_at: UnixMillis,
 }

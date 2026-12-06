@@ -25,6 +25,9 @@ pub trait UsageMeter: Send {
     /// 已经读到协议层的结束标记，例如 SSE 的 `[DONE]`，或完整的非流式响应体。
     fn ended(&self) -> bool;
 
+    /// 客户端断开且上游未返回可读 `usage` 时的回退用量估算：输入 token 加已生成的输出 token（`cached_input_tokens` 为 0），由实现按开源 BPE 分词器计数。尚未收到任何有效输出增量时返回 `None`。
+    fn generated_usage(&self) -> Option<TokenUsage>;
+
     /// 上游结束后调用一次，不论是否正常结束。
     ///
     /// # Errors
