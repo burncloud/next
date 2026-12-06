@@ -87,7 +87,7 @@ pub enum ChannelFailure {
     RateLimited,
 }
 
-/// 一个已登记的候选渠道失败，原因见 `ChannelFailure`。每个失败的候选都发一次，包括最后一个；之后还有下一个候选就换渠道，没有就按没有渠道可用处理。失败的尝试不计费。未登记的渠道不在这里，按内部失败处理。
+/// 一个已登记的候选渠道失败，原因见 `ChannelFailure`。每个失败的已登记候选都发一次，包括最后一个（末位返回 5xx 或 429 时仍发本事件）；之后还有下一个候选就换渠道，候选耗尽后按 `Gateway::handle` 的终止规则释放冻结并返回（只要有候选返回过 5xx 或 429 就把最近一次该响应作为 `Reply` 返回，全部都在响应头之前失败才返回 `Self::Error`）。失败的尝试不计费。未登记的渠道不在此列，不得发本事件，按内部失败处理（发 `Fault`）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChannelFailed {
     pub request: RequestId,
