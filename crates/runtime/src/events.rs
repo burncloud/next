@@ -58,7 +58,7 @@ pub struct Fault {
     pub detail: String,
 }
 
-/// meter 已在 `feed` 中报错，且上游未正常结束。计费仍是释放、不扣费。
+/// meter 已在 `feed` 中报错、上游未正常结束，且未走客户端断开估算回退结算。此时释放冻结、不扣费。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MeterFailed {
     pub request: RequestId,
@@ -97,7 +97,7 @@ pub struct ChannelFailed {
     pub at: UnixMillis,
 }
 
-/// 未结束冻结创建超过 24 小时仍读不到用量，由定时扫描器自动释放并告警。
+/// 创建超过 24 小时且已确认读不到用量（仅限 `Suspended::UsageUnreadable`）的未结束冻结，由定时扫描器成功释放后发出的告警事件。若该冻结已被并发结算或释放，不得发出本事件。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HoldExpiredReleased {
     /// 被释放的冻结归属令牌。

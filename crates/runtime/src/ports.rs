@@ -90,13 +90,13 @@ pub trait Report: Send + Sync + 'static {
     /// 计价溢出或币种不一致导致无法按实际金额结算时，按冻结额封顶结算。
     fn settlement_capped(&self, event: &SettlementCapped, shortfall: Shortfall);
 
-    /// 上游没有正常结束，且 meter 的 `feed` 已报错。释放冻结，不扣费。
+    /// 上游没有正常结束、meter 的 `feed` 已报错，且未走客户端断开估算回退结算时发出；此时释放冻结，不扣费。若客户端断开后 `UsageMeter::generated_usage` 返回有效估算并完成结算，则不发本事件。
     fn meter_failed(&self, event: &MeterFailed);
 
     /// 一个已登记的候选渠道失败：响应头之前连接失败或超时，或响应头是 5xx、429。每个失败的已登记候选都发一次，包括最后一个（末位返回 5xx 或 429 时仍发本事件）；之后还有下一个候选就换渠道，候选耗尽时按 `Gateway::handle` 的终止规则释放冻结并返回。未登记的渠道不发本事件，按内部失败处理（发 `Fault`）。
     fn channel_failed(&self, event: &ChannelFailed);
 
-    /// 未结束冻结创建超过 24 小时仍读不到用量，由扫描器自动释放并告警。
+    /// 定时扫描器对创建超过 24 小时且已确认读不到用量（仅限 `Suspended::UsageUnreadable`，不包括仍在读上游的请求和已有金额的 `Suspended::SettleUnfinished`）的未结束冻结成功执行释放后发出告警；若并发结算或释放已先一步结束该冻结，不得发本事件。
     fn hold_expired_released(&self, event: &HoldExpiredReleased);
 
     /// 编排中的内部失败。
@@ -105,7 +105,7 @@ pub trait Report: Send + Sync + 'static {
 
 /// 列出挂起的冻结，并带着原来的 `HoldId` 显式结算或释放。
 ///
-/// 不接受时间上界，不自动过期，列出时不结算、不释放。挂起多久、要不要自动处理，不在这里决定。账本只插入，不改已有行；只使用 `USD`。
+/// 本接口不接受时间上界，列出时不自动结算或释放；定时扫描器在调用本接口或钱包层前，须按已签字的 1 小时补结与 24 小时超期释放规则区分挂起类型。账本只插入，不改已有行；只使用 `USD`。
 pub trait Reconciliation: Send + Sync + 'static {
     type Error: Send;
 
@@ -122,7 +122,7 @@ pub trait Reconciliation: Send + Sync + 'static {
 
     /// 显式结算。必须把 `pending.hold` 原样交给 `Wallet::settle`，并带上同一条的账户和请求。不能只按账户和请求结算。`Wallet::settle` 的 `basis` 取名单里匹配到的那一条（`UsageUnreadable` 或 `SettleUnfinished`）自带的 `basis`，原样交出，不由调用方传入。
     ///
-    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格或价格为 0 时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。`SettleUnfinished` 的 `Priced` 只能等于名单上记录的金额。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按负余额下限判定；若补扣后低于负余额下限则返回 `BillingRejection::OverdraftLimitExceeded`，名单保留。`ReleaseUnfinished` 不能改成结算。
+    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格或价格为 0 时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。`SettleUnfinished` 的 `Priced` 只能等于名单上记录的金额。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按当前余额与负余额下限原子判定；若补扣后低于负余额下限则返回 `BillingRejection::OverdraftLimitExceeded`，名单保留。同 `Wallet::settle`，补结不因密钥 `KeyCap` 拒结，完整结算金额计入该密钥累计花费以限制其后续新冻结。`ReleaseUnfinished` 不能改成结算。
     ///
     /// # Errors
     ///
@@ -135,7 +135,7 @@ pub trait Reconciliation: Send + Sync + 'static {
 
     /// 显式释放，不扣费。必须把 `pending.hold` 原样交给 `Wallet::release`。
     ///
-    /// `Suspended::ReleaseUnfinished` 和 `Suspended::UsageUnreadable` 可以释放。`Suspended::SettleUnfinished` 不能改成释放。不因时间过去而调用。上游失败或断开且没有用量时，网关已经释放，那些冻结不经过本方法。
+    /// `Suspended::ReleaseUnfinished` 和 `Suspended::UsageUnreadable` 可以释放。`Suspended::SettleUnfinished` 不能改成释放（即使超过 24 小时也只能持续告警并等待补结，不得自动释放）。定时扫描器仅可对创建超过 24 小时且仍处于 `Suspended::UsageUnreadable`（确认读不到用量、并非仍在读取上游或已有金额待补结）的冻结调用释放，并在钱包层与并发 `settle` 通过 `HoldId` 原子互斥；若并发结算或释放已先完成（`AlreadySettled` / `AlreadyReleased`），则从挂起名单移除且不再触发 `HoldExpiredReleased`。上游失败或断开且没有用量时，网关已经释放，那些冻结不经过本方法。
     ///
     /// # Errors
     ///
