@@ -137,7 +137,7 @@ pub trait Funding {
         currency: Currency,
     ) -> impl core::future::Future<Output = Result<Opened, FundingError<Self::Error>>> + Send;
 
-    /// 把 `amount` 记入已开户的账户。金额用 `Money` 的整数最小单位，不用浮点；充值后可用余额加上该账户当前未结束冻结总额（`available + held + amount`）不得超过 `i64::MAX`（超出返回 `FundingRejection::Overflow`），确保已接受的充值不会阻塞既有未结束冻结的退回或释放。在既有持久化实现中，账本守恒保证 `available + held <= deposited <= i64::MAX`；若从不满足该守恒的外部存储升级，迁移前须先校验并核销/清理超界账户，避免既有冻结因溢出无法释放。同一账户的同一个 `CreditId` 只入一次：金额相同返回 `Credited::AlreadyApplied`，不再追加分录；金额不同被拒绝，已有分录保持原样。返回 `Credited::Applied` 时，只追加两条金额相等的分录，这两条分录和该 `CreditId` 的幂等记录必须原子地一起提交，并与同账户并发的 `Wallet` 操作按 `(account, currency)` 串行化：借 `LedgerAccount::Funding`、贷同一个 `account` 的 `LedgerAccount::Available(account)`，`reference` 都是同一个 `EntryRef::Credit`，`key` 为 `None`。并发调用或存储失败后的重试，同一账户的同一个 `CreditId` 最多只留下一对完整分录。不修改已有账本行。
+    /// 把 `amount` 记入已开户的账户。金额用 `Money` 的整数最小单位，不用浮点；单笔充值金额 `amount.minor_units` 不得超过 `i64::MAX`（确保入账分录可写入 `BIGINT`），且充值后可用余额加上该账户当前未结束冻结总额（`available + held + amount`）亦不得超过 `i64::MAX`（任一超出均返回 `FundingRejection::Overflow`），确保已接受的充值既可入账也不会阻塞既有未结束冻结的退回或释放。在既有持久化实现中，账本守恒保证 `available + held <= deposited <= i64::MAX`；若从不满足该守恒的外部存储升级，迁移前须先校验并核销/清理超界账户，避免既有冻结因溢出无法释放。同一账户的同一个 `CreditId` 只入一次：金额相同返回 `Credited::AlreadyApplied`，不再追加分录；金额不同被拒绝，已有分录保持原样。返回 `Credited::Applied` 时，只追加两条金额相等的分录，这两条分录和该 `CreditId` 的幂等记录必须原子地一起提交，并与同账户并发的 `Wallet` 操作按 `(account, currency)` 串行化：借 `LedgerAccount::Funding`、贷同一个 `account` 的 `LedgerAccount::Available(account)`，`reference` 都是同一个 `EntryRef::Credit`，`key` 为 `None`。并发调用或存储失败后的重试，同一账户的同一个 `CreditId` 最多只留下一对完整分录。不修改已有账本行。
     ///
     /// # Errors
     ///

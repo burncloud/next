@@ -433,6 +433,40 @@ fn locate(rows: &[Suspended], pending: &PendingHold) -> Result<usize, ReconcileE
     }
 }
 
+fn validate_quote_and_basis(
+    held: Money,
+    priced: Money,
+    basis: &PricingBasis,
+    allow_zero: bool,
+) -> Result<(), ReconcileError<()>> {
+    if priced.currency != Currency::Usd || held.currency != Currency::Usd {
+        return Err(wallet_reject(BillingRejection::CurrencyMismatch));
+    }
+    if priced.minor_units == 0 && !allow_zero {
+        return Err(ReconcileError::ZeroPrice);
+    }
+    let prices = [
+        basis.cost.input,
+        basis.cost.cached_input,
+        basis.cost.output,
+        basis.selling.input,
+        basis.selling.cached_input,
+        basis.selling.output,
+    ];
+    if prices.iter().any(|price| price.currency != Currency::Usd) {
+        return Err(wallet_reject(BillingRejection::UnsupportedCurrency));
+    }
+    if i64::try_from(priced.minor_units).is_err()
+        || i64::try_from(basis.at.0).is_err()
+        || prices
+            .iter()
+            .any(|price| i64::try_from(price.minor_units).is_err())
+    {
+        return Err(wallet_reject(BillingRejection::Overflow));
+    }
+    Ok(())
+}
+
 fn priced_ok(
     balance: i64,
     held: Money,
@@ -466,6 +500,7 @@ fn priced_ok(
 struct BookState {
     rows: Vec<Suspended>,
     balances: BTreeMap<String, i64>,
+    fail_wallet_once: bool,
 }
 
 fn apply_settle(
@@ -478,34 +513,36 @@ fn apply_settle(
     let held = row.amount;
     let account = row.account.0.clone();
     let balance = state.balances.get(&account).copied().unwrap_or(0);
-    let outcome = match &state.rows[index] {
-        Suspended::ReleaseUnfinished(_) => Err(ReconcileError::WrongAction),
-        Suspended::SettleUnfinished { amount, .. } => match quote {
-            ReconcileQuote::Missing => Err(ReconcileError::MissingPrice),
-            ReconcileQuote::Zero => Err(ReconcileError::ZeroPrice),
+    let (priced, allow_zero) = match &state.rows[index] {
+        Suspended::ReleaseUnfinished(_) => return Err(ReconcileError::WrongAction),
+        Suspended::SettleUnfinished { amount, basis, .. } => match quote {
+            ReconcileQuote::Missing => return Err(ReconcileError::MissingPrice),
+            ReconcileQuote::Zero => return Err(ReconcileError::ZeroPrice),
             ReconcileQuote::Priced(priced) if priced == *amount => {
-                priced_ok(balance, held, priced, true)
+                validate_quote_and_basis(held, priced, basis, true)?;
+                (priced, true)
             }
-            ReconcileQuote::Priced(_) => Err(ReconcileError::AmountChanged),
+            ReconcileQuote::Priced(_) => return Err(ReconcileError::AmountChanged),
         },
         Suspended::UsageUnreadable { pending, basis } => match quote {
-            ReconcileQuote::Missing => Err(ReconcileError::MissingPrice),
-            ReconcileQuote::Zero => Err(ReconcileError::ZeroPrice),
-            ReconcileQuote::Priced(priced) => match priced_ok(balance, held, priced, false) {
-                Ok(next) => Ok(next),
-                Err(error) if error == wallet_reject(BillingRejection::OverdraftLimitExceeded) => {
-                    let promoted = Suspended::SettleUnfinished {
-                        pending: pending.clone(),
-                        amount: priced,
-                        basis: basis.clone(),
-                    };
-                    state.rows[index] = promoted;
-                    Err(error)
-                }
-                Err(error) => Err(error),
-            },
+            ReconcileQuote::Missing => return Err(ReconcileError::MissingPrice),
+            ReconcileQuote::Zero => return Err(ReconcileError::ZeroPrice),
+            ReconcileQuote::Priced(priced) => {
+                validate_quote_and_basis(held, priced, basis, false)?;
+                state.rows[index] = Suspended::SettleUnfinished {
+                    pending: pending.clone(),
+                    amount: priced,
+                    basis: basis.clone(),
+                };
+                (priced, false)
+            }
         },
-    }?;
+    };
+    if state.fail_wallet_once {
+        state.fail_wallet_once = false;
+        return Err(ReconcileError::Wallet(WalletError::Storage(())));
+    }
+    let outcome = priced_ok(balance, held, priced, allow_zero)?;
     state.balances.insert(account, outcome);
     state.rows.remove(index);
     Ok(())
@@ -563,6 +600,14 @@ impl Books {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.balances.get(account).copied().unwrap_or(0)
     }
+
+    fn fail_next_wallet_settle(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.fail_wallet_once = true;
+    }
 }
 
 impl Reconciliation for Books {
@@ -619,6 +664,7 @@ fn sample_books() -> Books {
             Suspended::ReleaseUnfinished(hold("r", "a", "rr", 15, 7)),
         ],
         balances: BTreeMap::new(),
+        fail_wallet_once: false,
     }))
 }
 
@@ -797,6 +843,22 @@ fn reconciliation_overdraft_uses_current_balance_and_recovers_after_credit() {
         Err(wallet_reject(BillingRejection::Overflow))
     );
     assert_eq!(priced_ok(0, usd(10), usd(0), true), Ok(10));
+}
+
+#[test]
+fn reconciliation_commits_settle_unfinished_before_wallet_storage_fault() {
+    let books = sample_books();
+    let rows = rows_of(&books);
+    let unreadable = pending_of(&rows[0]).clone();
+    books.fail_next_wallet_settle();
+    settle_is(
+        &books,
+        &unreadable,
+        ReconcileQuote::Priced(usd(25)),
+        Err(ReconcileError::Wallet(WalletError::Storage(()))),
+    );
+    release_is(&books, &unreadable, Err(ReconcileError::WrongAction));
+    settle_is(&books, &unreadable, ReconcileQuote::Priced(usd(25)), Ok(()));
 }
 
 #[test]
