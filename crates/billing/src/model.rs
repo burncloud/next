@@ -3,7 +3,7 @@ use kernel::model::{
     UnixMillis,
 };
 
-/// USD 账户默认允许的小额负余额上限绝对值（$5.00，即 5_000_000_000 纳单位）。
+/// USD 账户默认允许的小额负余额上限绝对值（$5.00，即 `5_000_000_000` 纳单位）。
 pub const DEFAULT_USD_OVERDRAFT_LIMIT: u64 = 5_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
