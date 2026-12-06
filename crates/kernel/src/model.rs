@@ -12,6 +12,15 @@ pub struct Money {
     pub minor_units: u64,
 }
 
+/// 带符号金额，用于可能进入小额负余额的账户可用余额。最小单位同 `Money`（`10^-9`），不用浮点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SignedMoney {
+    /// 币种。
+    pub currency: Currency,
+    /// 带符号的最小单位，负值表示透支欠款。
+    pub minor_units: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AccountId(pub String);
 

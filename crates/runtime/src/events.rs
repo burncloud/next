@@ -1,3 +1,4 @@
+use billing::model::HoldId;
 use kernel::model::{AccountId, ChannelId, KeyId, Money, RequestId, UnixMillis};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -57,7 +58,7 @@ pub struct Fault {
     pub detail: String,
 }
 
-/// meter 已在 `feed` 中报错，且上游未正常结束。计费仍是释放、不扣费。
+/// meter 已在 `feed` 中报错、上游未正常结束，且未走客户端断开估算回退结算。此时释放冻结、不扣费。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MeterFailed {
     pub request: RequestId,
@@ -94,4 +95,23 @@ pub struct ChannelFailed {
     pub channel: ChannelId,
     pub failure: ChannelFailure,
     pub at: UnixMillis,
+}
+
+/// 创建超过 24 小时且已确认读不到用量（仅限 `Suspended::UsageUnreadable`）的未结束冻结，由定时扫描器成功释放后发出的告警事件。若该冻结已被并发结算或释放，不得发出本事件。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HoldExpiredReleased {
+    /// 被释放的冻结归属令牌。
+    pub hold: HoldId,
+    /// 请求标识。
+    pub request: RequestId,
+    /// 账户标识。
+    pub account: AccountId,
+    /// 密钥标识。
+    pub key: KeyId,
+    /// 释放的冻结金额。
+    pub held: Money,
+    /// 冻结创建时刻。
+    pub created_at: UnixMillis,
+    /// 自动释放时刻。
+    pub released_at: UnixMillis,
 }
