@@ -445,7 +445,7 @@ fn validate_quote_and_basis(
     if priced.minor_units == 0 && !allow_zero {
         return Err(ReconcileError::ZeroPrice);
     }
-    let prices = [
+    let rates = [
         basis.cost.input,
         basis.cost.cached_input,
         basis.cost.output,
@@ -453,14 +453,14 @@ fn validate_quote_and_basis(
         basis.selling.cached_input,
         basis.selling.output,
     ];
-    if prices.iter().any(|price| price.currency != Currency::Usd) {
+    if rates.iter().any(|rate| rate.currency != Currency::Usd) {
         return Err(wallet_reject(BillingRejection::UnsupportedCurrency));
     }
     if i64::try_from(priced.minor_units).is_err()
         || i64::try_from(basis.at.0).is_err()
-        || prices
+        || rates
             .iter()
-            .any(|price| i64::try_from(price.minor_units).is_err())
+            .any(|rate| i64::try_from(rate.minor_units).is_err())
     {
         return Err(wallet_reject(BillingRejection::Overflow));
     }
