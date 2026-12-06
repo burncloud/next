@@ -39,7 +39,7 @@ pub trait Wallet {
         currency: Currency,
     ) -> impl core::future::Future<Output = Result<SignedMoney, WalletError<Self::Error>>> + Send;
 
-    /// 带 `cap` 时，在同一次冻结里原子地检查：该密钥自 `cap.since` 起已结算的花费，加上当前冻结，再加上 `amount`，不超过 `cap.limit`。`cap.limit` 与 `amount` 币种不同时直接拒绝，不换算。幂等按 `(account, request)` 隔离，两个账号可以有同一个 `RequestId`。成功时返回钱包生成的 `HoldId`，每次冻结一个新值。失败时没有 `HoldId`，调用方不得调用 `release`。账户可用余额为负时（含 `amount` 为 0）一律拒绝新冻结，充值使可用余额恢复非负且足够后自动恢复。余额检查、限额检查、扣减可用余额、增加冻结额、写账本分录与登记未结束冻结必须按 `(account, currency)` 串行化并原子提交，与同账户并发的 `hold`、`settle`、`release` 和 `credit` 保持一致。
+    /// 带 `cap` 时，在同一次冻结里原子地检查：该密钥自 `cap.since` 起已结算的花费，加上当前冻结，再加上 `amount`，不超过 `cap.limit`。`cap.limit` 与 `amount` 币种不同时直接拒绝，不换算。幂等按 `(account, request)` 隔离，两个账号可以有同一个 `RequestId`。成功时返回钱包生成的 `HoldId`，每次冻结一个新值。失败时没有 `HoldId`，调用方不得调用 `release`。账户可用余额为负时（含 `amount` 为 0）一律拒绝新冻结，充值使可用余额恢复非负且足够后自动恢复；此外，当账户存在因 `OverdraftLimitExceeded` 拒结而未结清的挂起欠款时，调用方或网关不得通过 0 额冻结继续放行新请求，须等充值并结清该笔欠款后恢复。余额检查、限额检查、扣减可用余额、增加冻结额、写账本分录与登记未结束冻结必须按 `(account, currency)` 串行化并原子提交，与同账户并发的 `hold`、`settle`、`release` 和 `credit` 保持一致。
     ///
     /// # Errors
     ///
@@ -57,7 +57,7 @@ pub trait Wallet {
     ///
     /// # Errors
     ///
-    /// 没有这个 `account` 和 `request` 的记录时返回 `WalletError::Rejected(BillingRejection::HoldNotFound)`。有未结束的冻结、但 `hold` 不是它的 `HoldId` 时返回 `WalletError::Rejected(BillingRejection::HoldMismatch)`，不结算、不释放。`amount.currency` 与冻结币种不同时返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。实际金额超出冻结额且从可用余额补扣后会低于负余额下限时返回 `WalletError::Rejected(BillingRejection::OverdraftLimitExceeded)`，冻结保持未结束。已经结算过时返回 `WalletError::Rejected(BillingRejection::AlreadySettled)`。这笔冻结已经释放过时返回 `WalletError::Rejected(BillingRejection::AlreadyReleased)`。`basis` 的 `cost` 或 `selling` 中任一单价的币种不受支持（不是 `USD`，含全非 `USD` 与混用币种）时返回 `WalletError::Rejected(BillingRejection::UnsupportedCurrency)`。金额相加溢出，或 `basis.at`、`basis` 的 `cost` 与 `selling` 中任一单价超出可表示范围（超过 `i64::MAX`）时返回 `WalletError::Rejected(BillingRejection::Overflow)`（内存实现与持久化实现保持一致，不记为 `WalletError::Storage`）。存储失败时返回 `WalletError::Storage`。没有未结束的冻结时不比较令牌。
+    /// 没有这个 `account` 和 `request` 的记录时返回 `WalletError::Rejected(BillingRejection::HoldNotFound)`。有未结束的冻结、但 `hold` 不是它的 `HoldId` 时返回 `WalletError::Rejected(BillingRejection::HoldMismatch)`，不结算、不释放。`amount.currency` 与冻结币种不同时返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。`amount.minor_units` 超过账本可表示上限（`i64::MAX`），或金额相加溢出，或 `basis.at`、`basis` 的 `cost` 与 `selling` 中任一单价超出可表示范围（超过 `i64::MAX`）时返回 `WalletError::Rejected(BillingRejection::Overflow)`（内存实现与持久化实现保持一致，不记为 `WalletError::Storage`）。实际金额超出冻结额且从可用余额补扣后会低于负余额下限时返回 `WalletError::Rejected(BillingRejection::OverdraftLimitExceeded)`，冻结保持未结束。已经结算过时返回 `WalletError::Rejected(BillingRejection::AlreadySettled)`。这笔冻结已经释放过时返回 `WalletError::Rejected(BillingRejection::AlreadyReleased)`。`basis` 的 `cost` 或 `selling` 中任一单价的币种不受支持（不是 `USD`，含全非 `USD` 与混用币种）时返回 `WalletError::Rejected(BillingRejection::UnsupportedCurrency)`。存储失败时返回 `WalletError::Storage`。没有未结束的冻结时不比较令牌。
     fn settle(
         &self,
         account: &AccountId,
