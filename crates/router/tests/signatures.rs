@@ -55,6 +55,69 @@ impl UsageMeter for Meter {
     }
 }
 
+fn skip_ws(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r') {
+        index += 1;
+    }
+    index
+}
+
+fn scan_string(bytes: &[u8], open_quote: usize) -> Option<usize> {
+    if bytes.get(open_quote) != Some(&b'"') {
+        return None;
+    }
+    let mut index = open_quote + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => {
+                if index + 1 >= bytes.len() {
+                    return None;
+                }
+                index += 2;
+            }
+            b'"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn find_top_level_model_value(body: &[u8]) -> Option<(usize, usize)> {
+    const MODEL_KEY: &[u8] = b"\"model\"";
+    let mut index = skip_ws(body, 0);
+    if body.get(index) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 1_usize;
+    index += 1;
+    while index < body.len() && depth > 0 {
+        match body[index] {
+            b'{' | b'[' => {
+                depth = depth.saturating_add(1);
+                index += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                index += 1;
+            }
+            b'"' => {
+                let end = scan_string(body, index)?;
+                if depth == 1 && &body[index..end] == MODEL_KEY {
+                    let colon = skip_ws(body, end);
+                    if body.get(colon) == Some(&b':') {
+                        let value_open = skip_ws(body, colon + 1);
+                        let value_end = scan_string(body, value_open)?;
+                        return Some((value_open + 1, value_end - 1));
+                    }
+                }
+                index = end;
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
 struct Stub;
 
 impl Adapter for Stub {
@@ -84,31 +147,7 @@ impl Adapter for Stub {
         upstream_body: &[u8],
         upstream_model: &ModelId,
     ) -> Result<Vec<u8>, Self::Error> {
-        const KEY: &[u8] = b"\"model\":\"";
-        let mut depth = 0_u32;
-        let mut index = 0;
-        let mut start = None;
-        while index < upstream_body.len() {
-            match upstream_body[index] {
-                b'{' => depth = depth.saturating_add(1),
-                b'}' => depth = depth.saturating_sub(1),
-                b'"' if depth == 1
-                    && index + KEY.len() <= upstream_body.len()
-                    && &upstream_body[index..index + KEY.len()] == KEY =>
-                {
-                    start = Some(index + KEY.len());
-                    break;
-                }
-                _ => {}
-            }
-            index += 1;
-        }
-        let start = start.ok_or(())?;
-        let end = upstream_body[start..]
-            .iter()
-            .position(|byte| *byte == b'"')
-            .map(|at| start + at)
-            .ok_or(())?;
+        let (start, end) = find_top_level_model_value(upstream_body).ok_or(())?;
         let mut rewritten = upstream_body[..start].to_vec();
         rewritten.extend_from_slice(upstream_model.0.as_bytes());
         rewritten.extend_from_slice(&upstream_body[end..]);
@@ -450,4 +489,48 @@ fn rewrite_model_changes_only_the_model_and_failures_are_classified() {
     assert_eq!(stub.rewrite_model(b"", &upstream), Err(()));
     assert_eq!(stub.no_response(&()), NoResponse::TimedOut);
     assert_ne!(NoResponse::TimedOut, NoResponse::ConnectFailed);
+}
+
+#[test]
+fn rewrite_model_handles_braces_in_strings_and_json_whitespace() {
+    let stub = Stub;
+    let upstream = ModelId(String::from("vendor/m"));
+    assert_eq!(
+        stub.rewrite_model(br#"{"prompt":"{","model":"m"}"#, &upstream),
+        Ok(br#"{"prompt":"{","model":"vendor/m"}"#.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(
+            br#"{"t":{"p":"\\\"}{","model":"n"},"model":"m"}"#,
+            &upstream
+        ),
+        Ok(br#"{"t":{"p":"\\\"}{","model":"n"},"model":"vendor/m"}"#.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"p":"\\","t":{"model":"n"},"model":"m"}"#, &upstream),
+        Ok(br#"{"p":"\\","t":{"model":"n"},"model":"vendor/m"}"#.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"tools":{"p":"}","model":"nested"}}"#, &upstream),
+        Err(())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"model" : "m", "stream": true}"#, &upstream),
+        Ok(br#"{"model" : "vendor/m", "stream": true}"#.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(
+            b"{\"t\": {\"model\": \"n\"}, \"model\"\t:\n\"m\"}",
+            &upstream
+        ),
+        Ok(b"{\"t\": {\"model\": \"n\"}, \"model\"\t:\n\"vendor/m\"}".to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"alias": "model", "model": "m"}"#, &upstream),
+        Ok(br#"{"alias": "model", "model": "vendor/m"}"#.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"model" : 123, "stream": true}"#, &upstream),
+        Err(())
+    );
 }
