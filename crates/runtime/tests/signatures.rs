@@ -8,9 +8,9 @@ use std::sync::Mutex;
 
 use billing::errors::{BillingRejection, WalletError};
 use billing::model::{
-    DEFAULT_USD_OVERDRAFT_LIMIT, DiscountVersionId, HoldId, KeyCap, ModelUsage,
-    OfficialPriceVersionId, PendingHold, PricingBasis, SellingPriceVersion, SellingPriceVersionId,
-    TokenPrices, TokenUsage,
+    DiscountVersionId, HoldId, KeyCap, ModelUsage, OfficialPriceVersionId, PendingHold,
+    PricingBasis, SellingPriceVersion, SellingPriceVersionId, TokenPrices, TokenUsage,
+    DEFAULT_USD_OVERDRAFT_LIMIT,
 };
 use billing::ports::{Pricing, Quoted, Wallet};
 use kernel::model::{
@@ -440,24 +440,18 @@ fn priced_ok(balance: i64, held: Money, priced: Money) -> Result<i64, ReconcileE
     if priced.minor_units == 0 {
         return Err(ReconcileError::ZeroPrice);
     }
-    let floor = -i64::try_from(DEFAULT_USD_OVERDRAFT_LIMIT)
-        .map_err(|_| wallet_reject(BillingRejection::Overflow))?;
+    let floor = -i128::from(DEFAULT_USD_OVERDRAFT_LIMIT);
     if priced.minor_units > held.minor_units {
-        let extra = i64::try_from(priced.minor_units - held.minor_units)
-            .map_err(|_| wallet_reject(BillingRejection::Overflow))?;
-        let next = balance
-            .checked_sub(extra)
-            .ok_or_else(|| wallet_reject(BillingRejection::Overflow))?;
+        let extra = i128::from(priced.minor_units - held.minor_units);
+        let next = i128::from(balance) - extra;
         if next < floor {
             return Err(wallet_reject(BillingRejection::OverdraftLimitExceeded));
         }
-        Ok(next)
+        i64::try_from(next).map_err(|_| wallet_reject(BillingRejection::Overflow))
     } else {
-        let refund = i64::try_from(held.minor_units - priced.minor_units)
-            .map_err(|_| wallet_reject(BillingRejection::Overflow))?;
-        balance
-            .checked_add(refund)
-            .ok_or_else(|| wallet_reject(BillingRejection::Overflow))
+        let refund = i128::from(held.minor_units - priced.minor_units);
+        let next = i128::from(balance) + refund;
+        i64::try_from(next).map_err(|_| wallet_reject(BillingRejection::Overflow))
     }
 }
 
@@ -476,7 +470,7 @@ fn apply_settle(
     let held = row.amount;
     let account = row.account.0.clone();
     let balance = state.balances.get(&account).copied().unwrap_or(0);
-    let next = match &state.rows[index] {
+    let outcome = match &state.rows[index] {
         Suspended::ReleaseUnfinished(_) => Err(ReconcileError::WrongAction),
         Suspended::SettleUnfinished { amount, .. } => match quote {
             ReconcileQuote::Missing => Err(ReconcileError::MissingPrice),
@@ -484,13 +478,25 @@ fn apply_settle(
             ReconcileQuote::Priced(priced) if priced == *amount => priced_ok(balance, held, priced),
             ReconcileQuote::Priced(_) => Err(ReconcileError::AmountChanged),
         },
-        Suspended::UsageUnreadable { .. } => match quote {
+        Suspended::UsageUnreadable { pending, basis } => match quote {
             ReconcileQuote::Missing => Err(ReconcileError::MissingPrice),
             ReconcileQuote::Zero => Err(ReconcileError::ZeroPrice),
-            ReconcileQuote::Priced(priced) => priced_ok(balance, held, priced),
+            ReconcileQuote::Priced(priced) => match priced_ok(balance, held, priced) {
+                Ok(next) => Ok(next),
+                Err(error) if error == wallet_reject(BillingRejection::OverdraftLimitExceeded) => {
+                    let promoted = Suspended::SettleUnfinished {
+                        pending: pending.clone(),
+                        amount: priced,
+                        basis: basis.clone(),
+                    };
+                    state.rows[index] = promoted;
+                    Err(error)
+                }
+                Err(error) => Err(error),
+            },
         },
     }?;
-    state.balances.insert(account, next);
+    state.balances.insert(account, outcome);
     state.rows.remove(index);
     Ok(())
 }
@@ -690,20 +696,6 @@ fn reconciliation_keeps_the_hold_id() {
     );
     settle_is(
         &books,
-        &unreadable,
-        ReconcileQuote::Priced(usd(5_000_000_051)),
-        Err(wallet_reject(BillingRejection::OverdraftLimitExceeded)),
-    );
-    let mut raised = unreadable.clone();
-    raised.amount = usd(80);
-    settle_is(
-        &books,
-        &raised,
-        ReconcileQuote::Priced(usd(5_000_000_060)),
-        Err(wallet_reject(BillingRejection::OverdraftLimitExceeded)),
-    );
-    settle_is(
-        &books,
         &settle,
         ReconcileQuote::Missing,
         Err(ReconcileError::MissingPrice),
@@ -748,6 +740,13 @@ fn reconciliation_overdraft_uses_current_balance_and_recovers_after_credit() {
         ReconcileQuote::Priced(usd(5_000_000_051)),
         Err(wallet_reject(BillingRejection::OverdraftLimitExceeded)),
     );
+    release_is(&books, &unreadable, Err(ReconcileError::WrongAction));
+    settle_is(
+        &books,
+        &unreadable,
+        ReconcileQuote::Priced(usd(5_000_000_050)),
+        Err(ReconcileError::AmountChanged),
+    );
     books.credit("a", 1);
     settle_is(
         &books,
@@ -765,6 +764,10 @@ fn reconciliation_overdraft_uses_current_balance_and_recovers_after_credit() {
     books.credit("a", 1);
     settle_is(&books, &second, ReconcileQuote::Priced(usd(31)), Ok(()));
     assert_eq!(books.balance_of("a"), -5_000_000_000);
+    assert_eq!(
+        priced_ok(-2, usd(0), usd(u64::try_from(i64::MAX).unwrap_or(0))),
+        Err(wallet_reject(BillingRejection::OverdraftLimitExceeded))
+    );
 }
 
 #[test]

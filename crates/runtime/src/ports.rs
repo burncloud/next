@@ -105,7 +105,7 @@ pub trait Report: Send + Sync + 'static {
 
 /// 列出挂起的冻结，并带着原来的 `HoldId` 显式结算或释放。
 ///
-/// 本接口不接受时间上界，列出时不自动结算或释放；定时扫描器在调用本接口或钱包层前，须按已签字的 1 小时补结与 24 小时超期释放规则区分挂起类型。账本只插入，不改已有行；只使用 `USD`。
+/// 本接口不接受时间上界，列出时不自动结算或释放。定时扫描器按每 10 分钟一轮、以 `pending.created_at` 为起算时刻执行：创建超过 1 小时且读得到用量（已有 `Suspended::SettleUnfinished` 记录金额，或上游/持久化结算上下文可读出实际用量）的，带原 `HoldId` 与原 `PricingBasis` 补结；创建超过 1 小时但不到 24 小时且仍读不到用量的，保持挂起不动钱；创建超过 24 小时且仍处于 `Suspended::UsageUnreadable` 的，自动释放并告警；`Suspended::SettleUnfinished` 不得因超过 24 小时而自动释放，只持续告警等待充值或人工补结。账本只插入，不改已有行；只使用 `USD`。
 pub trait Reconciliation: Send + Sync + 'static {
     type Error: Send;
 
@@ -122,11 +122,11 @@ pub trait Reconciliation: Send + Sync + 'static {
 
     /// 显式结算。必须把 `pending.hold` 原样交给 `Wallet::settle`，并带上同一条的账户和请求。不能只按账户和请求结算。`Wallet::settle` 的 `basis` 取名单里匹配到的那一条（`UsageUnreadable` 或 `SettleUnfinished`）自带的 `basis`，原样交出，不由调用方传入。
     ///
-    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格或价格为 0 时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。`SettleUnfinished` 的 `Priced` 只能等于名单上记录的金额。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按当前余额与负余额下限原子判定；若补扣后低于负余额下限则返回 `BillingRejection::OverdraftLimitExceeded`，名单保留。同 `Wallet::settle`，补结不因密钥 `KeyCap` 拒结，完整结算金额计入该密钥累计花费以限制其后续新冻结。`ReleaseUnfinished` 不能改成结算。
+    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格或价格为 0 时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。`SettleUnfinished` 的 `Priced` 只能等于名单上记录的金额。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按当前余额与负余额下限原子判定；若补扣后低于负余额下限则返回 `BillingRejection::OverdraftLimitExceeded`，冻结保持未结束：其中原为 `SettleUnfinished` 的继续保留原记录，原为 `UsageUnreadable` 的在传入有效 `Priced(amount)` 后必须原子转为 `Suspended::SettleUnfinished { pending, amount, basis }`（保留已确认金额与原 `PricingBasis`，并与并发的 24 小时自动释放互斥竞争同一状态转换），防止后续被扫描器误释放丢失已确认费用。同 `Wallet::settle`，补结不因密钥 `KeyCap` 拒结，完整结算金额计入该密钥累计花费以限制其后续新冻结。`ReleaseUnfinished` 不能改成结算。
     ///
     /// # Errors
     ///
-    /// 账户和请求不在名单里时返回 `ReconcileError::NotSuspended`。`HoldId` 不符时返回 `ReconcileError::Wallet(WalletError::Rejected(BillingRejection::HoldMismatch))`，不结算、不释放。`ReleaseUnfinished` 返回 `ReconcileError::WrongAction`。`SettleUnfinished` 的 `Priced` 与名单金额不同时返回 `ReconcileError::AmountChanged`。没有价格、价格为 0 时，`UsageUnreadable` 与 `SettleUnfinished` 都返回 `ReconcileError::MissingPrice`、`ReconcileError::ZeroPrice`。非 `USD` 返回 `ReconcileError::Wallet(WalletError::Rejected(BillingRejection::CurrencyMismatch))`。超过负余额下限时返回 `BillingRejection::OverdraftLimitExceeded`。`HoldNotFound`、`UnsupportedCurrency`、`Overflow` 和存储失败放在 `ReconcileError::Wallet`。这些情况都不改名单。`AlreadySettled` 与 `AlreadyReleased` 表示这笔冻结在钱包里已经结束，该条不再挂起，之后不得再出现在 `suspended` 里。
+    /// 账户和请求不在名单里时返回 `ReconcileError::NotSuspended`。`HoldId` 不符时返回 `ReconcileError::Wallet(WalletError::Rejected(BillingRejection::HoldMismatch))`，不结算、不释放。`ReleaseUnfinished` 返回 `ReconcileError::WrongAction`。`SettleUnfinished` 的 `Priced` 与名单金额不同时返回 `ReconcileError::AmountChanged`。没有价格、价格为 0 时，`UsageUnreadable` 与 `SettleUnfinished` 都返回 `ReconcileError::MissingPrice`、`ReconcileError::ZeroPrice`。非 `USD` 返回 `ReconcileError::Wallet(WalletError::Rejected(BillingRejection::CurrencyMismatch))`。超过负余额下限时返回 `BillingRejection::OverdraftLimitExceeded`（若原项为 `UsageUnreadable`，则已原子转为携带该金额与原 `PricingBasis` 的 `SettleUnfinished`）。`HoldNotFound`、`UnsupportedCurrency`、`Overflow` 和存储失败放在 `ReconcileError::Wallet`，这些情况不改名单。`AlreadySettled` 与 `AlreadyReleased` 表示这笔冻结在钱包里已经结束，该条不再挂起，之后不得再出现在 `suspended` 里。
     fn settle(
         &self,
         pending: &PendingHold,
