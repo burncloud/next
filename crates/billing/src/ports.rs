@@ -55,7 +55,7 @@ pub trait Wallet {
     ///
     /// # Errors
     ///
-    /// 没有这个 `account` 和 `request` 的记录时返回 `WalletError::Rejected(BillingRejection::HoldNotFound)`。有未结束的冻结、但 `hold` 不是它的 `HoldId` 时返回 `WalletError::Rejected(BillingRejection::HoldMismatch)`，不结算、不释放。`amount.currency` 与冻结币种不同时返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。实际金额超过冻结额时返回 `WalletError::Rejected(BillingRejection::SettlementExceedsHold)`。已经结算过时返回 `WalletError::Rejected(BillingRejection::AlreadySettled)`。这笔冻结已经释放过时返回 `WalletError::Rejected(BillingRejection::AlreadyReleased)`。金额相加溢出时返回 `WalletError::Rejected(BillingRejection::Overflow)`。存储失败时返回 `WalletError::Storage`。没有未结束的冻结时不比较令牌。
+    /// 没有这个 `account` 和 `request` 的记录时返回 `WalletError::Rejected(BillingRejection::HoldNotFound)`。有未结束的冻结、但 `hold` 不是它的 `HoldId` 时返回 `WalletError::Rejected(BillingRejection::HoldMismatch)`，不结算、不释放。`amount.currency` 与冻结币种不同时返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。实际金额超过冻结额时返回 `WalletError::Rejected(BillingRejection::SettlementExceedsHold)`。已经结算过时返回 `WalletError::Rejected(BillingRejection::AlreadySettled)`。这笔冻结已经释放过时返回 `WalletError::Rejected(BillingRejection::AlreadyReleased)`。`basis` 的 `cost` 或 `selling` 中任一单价的币种不受支持（不是 `USD`，含全非 `USD` 与混用币种）时返回 `WalletError::Rejected(BillingRejection::UnsupportedCurrency)`。金额相加溢出，或 `basis.at`、`basis` 的 `cost` 与 `selling` 中任一单价超出可表示范围（超过 `i64::MAX`）时返回 `WalletError::Rejected(BillingRejection::Overflow)`（内存实现与持久化实现保持一致，不记为 `WalletError::Storage`）。存储失败时返回 `WalletError::Storage`。没有未结束的冻结时不比较令牌。
     fn settle(
         &self,
         account: &AccountId,
@@ -114,7 +114,7 @@ pub trait Ledger {
 
     /// # Errors
     ///
-    /// 借贷不平返回 `WalletError::Rejected(BillingRejection::Unbalanced)`。金额相加溢出返回 `WalletError::Rejected(BillingRejection::Overflow)`。混用币种返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。存储失败返回 `WalletError::Storage`。
+    /// 借贷不平返回 `WalletError::Rejected(BillingRejection::Unbalanced)`。`Entry::basis` 中任一单价的币种不受支持（不是 `USD`，含全非 `USD` 与混用币种）返回 `WalletError::Rejected(BillingRejection::UnsupportedCurrency)`。金额相加溢出，或 `Entry::basis` 的时刻 `at` 或任一单价超出可表示范围（超过 `i64::MAX`）返回 `WalletError::Rejected(BillingRejection::Overflow)`。混用币种返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。存储失败返回 `WalletError::Storage`。
     fn record(
         &self,
         entries: &[Entry],
