@@ -500,7 +500,10 @@ fn rewrite_model_handles_braces_in_strings_and_json_whitespace() {
         Ok(br#"{"prompt":"{","model":"vendor/m"}"#.to_vec())
     );
     assert_eq!(
-        stub.rewrite_model(br#"{"t":{"p":"\\\"}{","model":"n"},"model":"m"}"#, &upstream),
+        stub.rewrite_model(
+            br#"{"t":{"p":"\\\"}{","model":"n"},"model":"m"}"#,
+            &upstream
+        ),
         Ok(br#"{"t":{"p":"\\\"}{","model":"n"},"model":"vendor/m"}"#.to_vec())
     );
     assert_eq!(
@@ -516,7 +519,10 @@ fn rewrite_model_handles_braces_in_strings_and_json_whitespace() {
         Ok(br#"{"model" : "vendor/m", "stream": true}"#.to_vec())
     );
     assert_eq!(
-        stub.rewrite_model(b"{\"t\": {\"model\": \"n\"}, \"model\"\t:\n\"m\"}", &upstream),
+        stub.rewrite_model(
+            b"{\"t\": {\"model\": \"n\"}, \"model\"\t:\n\"m\"}",
+            &upstream
+        ),
         Ok(b"{\"t\": {\"model\": \"n\"}, \"model\"\t:\n\"vendor/m\"}".to_vec())
     );
     assert_eq!(
