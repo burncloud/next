@@ -158,6 +158,7 @@ fn rejection_code(reason: BillingRejection) -> u8 {
         BillingRejection::Unbalanced => 8,
         BillingRejection::Overflow => 9,
         BillingRejection::HoldMismatch => 10,
+        BillingRejection::UnsupportedCurrency => 11,
     }
 }
 
@@ -210,6 +211,15 @@ fn wallet_ledger_and_pricing_signatures_are_usable() {
     );
     assert_eq!(rejection_code(BillingRejection::DuplicateRequest), 1);
     assert_eq!(rejection_code(BillingRejection::HoldMismatch), 10);
+    assert_eq!(rejection_code(BillingRejection::UnsupportedCurrency), 11);
+    assert_ne!(
+        BillingRejection::UnsupportedCurrency,
+        BillingRejection::CurrencyMismatch
+    );
+    assert_ne!(
+        BillingRejection::UnsupportedCurrency,
+        BillingRejection::Overflow
+    );
     assert_ne!(
         BillingRejection::HoldMismatch,
         BillingRejection::HoldNotFound

@@ -1,3 +1,7 @@
+/// 钱包或账本业务拒绝的原因。
+///
+/// `UnsupportedCurrency`：结算依据（`PricingBasis`）中的单价含不受支持的币种（非 `USD`，含全非 `USD` 或混用币种）。
+/// `Overflow`：金额相加溢出，或结算依据（`PricingBasis`）的时刻 `at` 或任一单价超出可表示范围（超过 `i64::MAX`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BillingRejection {
     InsufficientBalance,
@@ -11,6 +15,7 @@ pub enum BillingRejection {
     Unbalanced,
     Overflow,
     HoldMismatch,
+    UnsupportedCurrency,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
