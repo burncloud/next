@@ -47,6 +47,16 @@ impl UsageMeter for Meter {
         self.seen.ends_with(b"$")
     }
 
+    fn generated_usage(&self) -> Option<TokenUsage> {
+        let generated = self.seen.iter().filter(|&&byte| byte != b'$').count();
+        let generated = u64::try_from(generated).ok()?;
+        (generated > 0).then_some(TokenUsage {
+            input_tokens: 3,
+            cached_input_tokens: 0,
+            output_tokens: generated,
+        })
+    }
+
     fn finish(self) -> Result<TokenUsage, Self::Error> {
         if self.failed || !self.ended() {
             return Err(());
@@ -801,4 +811,29 @@ fn rewrite_model_escapes_replacement_model_as_json_string() {
         stub.rewrite_model(body, &utf8_model),
         Ok(r#"{"model":"渠道/模型","stream":true}"#.as_bytes().to_vec())
     );
+}
+
+#[test]
+fn meter_reports_generated_usage_when_output_was_seen() {
+    let mut meter = Meter {
+        seen: Vec::new(),
+        failed: false,
+    };
+    assert_eq!(meter.generated_usage(), None);
+    assert_eq!(meter.feed(b"$"), Ok(()));
+    assert_eq!(meter.generated_usage(), None);
+    let mut active = Meter {
+        seen: Vec::new(),
+        failed: false,
+    };
+    assert_eq!(active.feed(b"abc"), Ok(()));
+    assert_eq!(
+        active.generated_usage(),
+        Some(TokenUsage {
+            input_tokens: 3,
+            cached_input_tokens: 0,
+            output_tokens: 3,
+        })
+    );
+    assert_eq!(active.finish(), Err(()));
 }

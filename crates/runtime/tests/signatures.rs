@@ -3,22 +3,25 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use billing::errors::{BillingRejection, WalletError};
 use billing::model::{
     DiscountVersionId, HoldId, KeyCap, ModelUsage, OfficialPriceVersionId, PendingHold,
     PricingBasis, SellingPriceVersion, SellingPriceVersionId, TokenPrices, TokenUsage,
+    DEFAULT_USD_OVERDRAFT_LIMIT,
 };
 use billing::ports::{Pricing, Quoted, Wallet};
 use kernel::model::{
-    AccountId, ChannelId, Currency, CustomerType, KeyId, ModelId, Money, RequestId, UnixMillis,
+    AccountId, ChannelId, Currency, CustomerType, KeyId, ModelId, Money, RequestId, SignedMoney,
+    UnixMillis,
 };
 use router::ports::ByteStream;
 use runtime::errors::{ReconcileError, Rejection};
 use runtime::events::{
-    ActualCost, ChannelFailed, ChannelFailure, Fault, MeterFailed, SettlementCapped, Shortfall,
-    Stage, UsageUnreadable, UsageUnreadableRatio,
+    ActualCost, ChannelFailed, ChannelFailure, Fault, HoldExpiredReleased, MeterFailed,
+    SettlementCapped, Shortfall, Stage, UsageUnreadable, UsageUnreadableRatio,
 };
 use runtime::model::{ReconcileQuote, Reply, Suspended};
 use runtime::ports::{Gateway, PriceSource, Reconciliation, Report, RequestIds, Spawn};
@@ -158,11 +161,21 @@ fn events_carry_account_and_actual_cost() {
         attempts: 1,
         detail: String::new(),
     };
+    let expired = HoldExpiredReleased {
+        hold: HoldId(String::from("h-exp")),
+        request: unreadable.request.clone(),
+        account: unreadable.account.clone(),
+        key: unreadable.key.clone(),
+        held,
+        created_at: UnixMillis(1),
+        released_at: UnixMillis(86_400_002),
+    };
     let report = Reporter;
     report.usage_unreadable(&unreadable);
     report.usage_unreadable_ratio(&ratio);
     report.settlement_capped(&capped, Shortfall::Overflow);
     report.meter_failed(&failed);
+    report.hold_expired_released(&expired);
     report.fault(&fault);
     assert!(matches!(Shortfall::Minor(2), Shortfall::Minor(2)));
     assert!(matches!(
@@ -291,6 +304,13 @@ impl Report for Reporter {
         );
     }
 
+    fn hold_expired_released(&self, event: &HoldExpiredReleased) {
+        assert_eq!(
+            (event.hold.0.as_str(), event.held.minor_units),
+            ("h-exp", 10)
+        );
+    }
+
     fn fault(&self, fault: &Fault) {
         assert_eq!((fault.stage, fault.detail.as_str()), (Stage::Prices, ""));
     }
@@ -413,53 +433,136 @@ fn locate(rows: &[Suspended], pending: &PendingHold) -> Result<usize, ReconcileE
     }
 }
 
-fn priced_ok(held: Money, priced: Money) -> Result<(), ReconcileError<()>> {
+fn validate_quote_and_basis(
+    held: Money,
+    priced: Money,
+    basis: &PricingBasis,
+    allow_zero: bool,
+) -> Result<(), ReconcileError<()>> {
     if priced.currency != Currency::Usd || held.currency != Currency::Usd {
         return Err(wallet_reject(BillingRejection::CurrencyMismatch));
     }
-    if priced.minor_units == 0 {
+    if priced.minor_units == 0 && !allow_zero {
         return Err(ReconcileError::ZeroPrice);
     }
-    if priced.minor_units > held.minor_units {
-        return Err(wallet_reject(BillingRejection::SettlementExceedsHold));
+    let rates = [
+        basis.cost.input,
+        basis.cost.cached_input,
+        basis.cost.output,
+        basis.selling.input,
+        basis.selling.cached_input,
+        basis.selling.output,
+    ];
+    if rates.iter().any(|rate| rate.currency != Currency::Usd) {
+        return Err(wallet_reject(BillingRejection::UnsupportedCurrency));
+    }
+    if i64::try_from(priced.minor_units).is_err()
+        || i64::try_from(basis.at.0).is_err()
+        || rates
+            .iter()
+            .any(|rate| i64::try_from(rate.minor_units).is_err())
+    {
+        return Err(wallet_reject(BillingRejection::Overflow));
     }
     Ok(())
+}
+
+fn priced_ok(
+    balance: i64,
+    held: Money,
+    priced: Money,
+    allow_zero: bool,
+) -> Result<i64, ReconcileError<()>> {
+    if priced.currency != Currency::Usd || held.currency != Currency::Usd {
+        return Err(wallet_reject(BillingRejection::CurrencyMismatch));
+    }
+    if priced.minor_units == 0 && !allow_zero {
+        return Err(ReconcileError::ZeroPrice);
+    }
+    let floor = -i128::from(DEFAULT_USD_OVERDRAFT_LIMIT);
+    if i64::try_from(priced.minor_units).is_err() {
+        return Err(wallet_reject(BillingRejection::Overflow));
+    }
+    if priced.minor_units > held.minor_units {
+        let extra = i128::from(priced.minor_units - held.minor_units);
+        let next = i128::from(balance) - extra;
+        if next < floor {
+            return Err(wallet_reject(BillingRejection::OverdraftLimitExceeded));
+        }
+        i64::try_from(next).map_err(|_| wallet_reject(BillingRejection::Overflow))
+    } else {
+        let refund = i128::from(held.minor_units - priced.minor_units);
+        let next = i128::from(balance) + refund;
+        i64::try_from(next).map_err(|_| wallet_reject(BillingRejection::Overflow))
+    }
+}
+
+struct BookState {
+    rows: Vec<Suspended>,
+    balances: BTreeMap<String, i64>,
+    fail_wallet_once: bool,
 }
 
 fn apply_settle(
-    rows: &mut Vec<Suspended>,
+    state: &mut BookState,
     pending: &PendingHold,
     quote: ReconcileQuote,
 ) -> Result<(), ReconcileError<()>> {
-    let index = locate(rows, pending)?;
-    let held = pending_of(&rows[index]).amount;
-    match &rows[index] {
-        Suspended::ReleaseUnfinished(_) => Err(ReconcileError::WrongAction),
-        Suspended::SettleUnfinished { amount, .. } => match quote {
-            ReconcileQuote::Missing => Err(ReconcileError::MissingPrice),
-            ReconcileQuote::Zero => Err(ReconcileError::ZeroPrice),
-            ReconcileQuote::Priced(priced) if priced == *amount => priced_ok(held, priced),
-            ReconcileQuote::Priced(_) => Err(ReconcileError::AmountChanged),
+    let index = locate(&state.rows, pending)?;
+    let row = pending_of(&state.rows[index]);
+    let held = row.amount;
+    let account = row.account.0.clone();
+    let balance = state.balances.get(&account).copied().unwrap_or(0);
+    let (priced, allow_zero) = match &state.rows[index] {
+        Suspended::ReleaseUnfinished(_) => return Err(ReconcileError::WrongAction),
+        Suspended::SettleUnfinished { amount, basis, .. } => match quote {
+            ReconcileQuote::Missing => return Err(ReconcileError::MissingPrice),
+            ReconcileQuote::Zero => return Err(ReconcileError::ZeroPrice),
+            ReconcileQuote::Priced(priced) if priced == *amount => {
+                validate_quote_and_basis(held, priced, basis, true)?;
+                (priced, true)
+            }
+            ReconcileQuote::Priced(_) => return Err(ReconcileError::AmountChanged),
         },
-        Suspended::UsageUnreadable { .. } => match quote {
-            ReconcileQuote::Missing => Err(ReconcileError::MissingPrice),
-            ReconcileQuote::Zero => Err(ReconcileError::ZeroPrice),
-            ReconcileQuote::Priced(priced) => priced_ok(held, priced),
+        Suspended::UsageUnreadable { pending, basis } => match quote {
+            ReconcileQuote::Missing => return Err(ReconcileError::MissingPrice),
+            ReconcileQuote::Zero => return Err(ReconcileError::ZeroPrice),
+            ReconcileQuote::Priced(priced) => {
+                validate_quote_and_basis(held, priced, basis, false)?;
+                state.rows[index] = Suspended::SettleUnfinished {
+                    pending: pending.clone(),
+                    amount: priced,
+                    basis: basis.clone(),
+                };
+                (priced, false)
+            }
         },
-    }?;
-    rows.remove(index);
+    };
+    if state.fail_wallet_once {
+        state.fail_wallet_once = false;
+        return Err(ReconcileError::Wallet(WalletError::Storage(())));
+    }
+    let outcome = priced_ok(balance, held, priced, allow_zero)?;
+    state.balances.insert(account, outcome);
+    state.rows.remove(index);
     Ok(())
 }
 
-fn apply_release(
-    rows: &mut Vec<Suspended>,
-    pending: &PendingHold,
-) -> Result<(), ReconcileError<()>> {
-    let index = locate(rows, pending)?;
-    match &rows[index] {
+fn apply_release(state: &mut BookState, pending: &PendingHold) -> Result<(), ReconcileError<()>> {
+    let index = locate(&state.rows, pending)?;
+    let row = pending_of(&state.rows[index]);
+    let account = row.account.0.clone();
+    let refund = i64::try_from(row.amount.minor_units)
+        .map_err(|_| wallet_reject(BillingRejection::Overflow))?;
+    match &state.rows[index] {
         Suspended::SettleUnfinished { .. } => Err(ReconcileError::WrongAction),
         Suspended::UsageUnreadable { .. } | Suspended::ReleaseUnfinished(_) => {
-            rows.remove(index);
+            let balance = state.balances.get(&account).copied().unwrap_or(0);
+            let next = balance
+                .checked_add(refund)
+                .ok_or_else(|| wallet_reject(BillingRejection::Overflow))?;
+            state.balances.insert(account, next);
+            state.rows.remove(index);
             Ok(())
         }
     }
@@ -478,17 +581,44 @@ fn sorted(rows: &[Suspended]) -> Vec<Suspended> {
     rows
 }
 
-struct Books(Mutex<Vec<Suspended>>);
+struct Books(Mutex<BookState>);
+
+impl Books {
+    fn credit(&self, account: &str, amount: i64) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = state.balances.entry(String::from(account)).or_insert(0);
+        *entry += amount;
+    }
+
+    fn balance_of(&self, account: &str) -> i64 {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.balances.get(account).copied().unwrap_or(0)
+    }
+
+    fn fail_next_wallet_settle(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.fail_wallet_once = true;
+    }
+}
 
 impl Reconciliation for Books {
     type Error = ();
 
     fn suspended(&self) -> impl Future<Output = Result<Vec<Suspended>, ReconcileError<()>>> + Send {
-        let rows = self
+        let state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        core::future::ready(Ok(sorted(&rows)))
+        core::future::ready(Ok(sorted(&state.rows)))
     }
 
     fn settle(
@@ -496,42 +626,46 @@ impl Reconciliation for Books {
         pending: &PendingHold,
         quote: ReconcileQuote,
     ) -> impl Future<Output = Result<(), ReconcileError<()>>> + Send {
-        let mut rows = self
+        let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        core::future::ready(apply_settle(&mut rows, pending, quote))
+        core::future::ready(apply_settle(&mut state, pending, quote))
     }
 
     fn release(
         &self,
         pending: &PendingHold,
     ) -> impl Future<Output = Result<(), ReconcileError<()>>> + Send {
-        let mut rows = self
+        let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        core::future::ready(apply_release(&mut rows, pending))
+        core::future::ready(apply_release(&mut state, pending))
     }
 }
 
 fn sample_books() -> Books {
-    Books(Mutex::new(vec![
-        Suspended::SettleUnfinished {
-            pending: hold("s", "b", "rs", 20, 40),
-            amount: usd(15),
-            basis: basis("ch-b"),
-        },
-        Suspended::UsageUnreadable {
-            pending: hold("u", "a", "ru", 10, 50),
-            basis: basis("ch-a"),
-        },
-        Suspended::UsageUnreadable {
-            pending: hold("v", "a", "rv", 11, 30),
-            basis: basis("ch-a"),
-        },
-        Suspended::ReleaseUnfinished(hold("r", "a", "rr", 15, 7)),
-    ]))
+    Books(Mutex::new(BookState {
+        rows: vec![
+            Suspended::SettleUnfinished {
+                pending: hold("s", "b", "rs", 20, 40),
+                amount: usd(15),
+                basis: basis("ch-b"),
+            },
+            Suspended::UsageUnreadable {
+                pending: hold("u", "a", "ru", 10, 50),
+                basis: basis("ch-a"),
+            },
+            Suspended::UsageUnreadable {
+                pending: hold("v", "a", "rv", 11, 30),
+                basis: basis("ch-a"),
+            },
+            Suspended::ReleaseUnfinished(hold("r", "a", "rr", 15, 7)),
+        ],
+        balances: BTreeMap::new(),
+        fail_wallet_once: false,
+    }))
 }
 
 fn requests_of(rows: &[Suspended]) -> Vec<&str> {
@@ -618,20 +752,6 @@ fn reconciliation_keeps_the_hold_id() {
     );
     settle_is(
         &books,
-        &unreadable,
-        ReconcileQuote::Priced(usd(51)),
-        Err(wallet_reject(BillingRejection::SettlementExceedsHold)),
-    );
-    let mut raised = unreadable.clone();
-    raised.amount = usd(80);
-    settle_is(
-        &books,
-        &raised,
-        ReconcileQuote::Priced(usd(60)),
-        Err(wallet_reject(BillingRejection::SettlementExceedsHold)),
-    );
-    settle_is(
-        &books,
         &settle,
         ReconcileQuote::Missing,
         Err(ReconcileError::MissingPrice),
@@ -662,6 +782,83 @@ fn reconciliation_keeps_the_hold_id() {
     release_is(&books, &release, Ok(()));
     assert_eq!(rows_of(&books), Vec::new());
     release_is(&books, &unreadable, Err(ReconcileError::NotSuspended));
+}
+
+#[test]
+fn reconciliation_overdraft_uses_current_balance_and_recovers_after_credit() {
+    let books = sample_books();
+    let rows = rows_of(&books);
+    let unreadable = pending_of(&rows[0]).clone();
+    let second = pending_of(&rows[1]).clone();
+    settle_is(
+        &books,
+        &unreadable,
+        ReconcileQuote::Priced(usd(5_000_000_051)),
+        Err(wallet_reject(BillingRejection::OverdraftLimitExceeded)),
+    );
+    release_is(&books, &unreadable, Err(ReconcileError::WrongAction));
+    settle_is(
+        &books,
+        &unreadable,
+        ReconcileQuote::Priced(usd(5_000_000_050)),
+        Err(ReconcileError::AmountChanged),
+    );
+    books.credit("a", 1);
+    settle_is(
+        &books,
+        &unreadable,
+        ReconcileQuote::Priced(usd(5_000_000_051)),
+        Ok(()),
+    );
+    assert_eq!(books.balance_of("a"), -5_000_000_000);
+    settle_is(
+        &books,
+        &second,
+        ReconcileQuote::Priced(usd(31)),
+        Err(wallet_reject(BillingRejection::OverdraftLimitExceeded)),
+    );
+    books.credit("a", 1);
+    settle_is(&books, &second, ReconcileQuote::Priced(usd(31)), Ok(()));
+    assert_eq!(books.balance_of("a"), -5_000_000_000);
+    assert_eq!(
+        priced_ok(-2, usd(0), usd(u64::try_from(i64::MAX).unwrap_or(0)), false),
+        Err(wallet_reject(BillingRejection::OverdraftLimitExceeded))
+    );
+    assert_eq!(
+        priced_ok(
+            i64::MAX,
+            usd(0),
+            usd(u64::try_from(i64::MAX).unwrap_or(0) + 1),
+            false
+        ),
+        Err(wallet_reject(BillingRejection::Overflow))
+    );
+    assert_eq!(
+        priced_ok(
+            0,
+            usd(50),
+            usd(u64::try_from(i64::MAX).unwrap_or(0) + 1),
+            false
+        ),
+        Err(wallet_reject(BillingRejection::Overflow))
+    );
+    assert_eq!(priced_ok(0, usd(10), usd(0), true), Ok(10));
+}
+
+#[test]
+fn reconciliation_commits_settle_unfinished_before_wallet_storage_fault() {
+    let books = sample_books();
+    let rows = rows_of(&books);
+    let unreadable = pending_of(&rows[0]).clone();
+    books.fail_next_wallet_settle();
+    settle_is(
+        &books,
+        &unreadable,
+        ReconcileQuote::Priced(usd(25)),
+        Err(ReconcileError::Wallet(WalletError::Storage(()))),
+    );
+    release_is(&books, &unreadable, Err(ReconcileError::WrongAction));
+    settle_is(&books, &unreadable, ReconcileQuote::Priced(usd(25)), Ok(()));
 }
 
 #[test]
@@ -708,7 +905,7 @@ impl Wallet for Recorder {
         &self,
         _account: &AccountId,
         _currency: Currency,
-    ) -> impl Future<Output = Result<Money, WalletError<Self::Error>>> + Send {
+    ) -> impl Future<Output = Result<SignedMoney, WalletError<Self::Error>>> + Send {
         core::future::pending()
     }
 

@@ -1,6 +1,6 @@
 use kernel::model::{
     AccountId, ChannelId, CreditId, Currency, KeyId, ModelId, Money, PlatformId, RequestId,
-    UnixMillis,
+    SignedMoney, UnixMillis,
 };
 
 use crate::errors::{FundingError, PriceVersionError, WalletError};
@@ -28,6 +28,8 @@ pub trait Quoted {
 pub trait Wallet {
     type Error;
 
+    /// 返回账户在该 `currency` 下的真实可用余额（含负余额，不截断为 0）。`SignedMoney` 以 `i64` 最小单位表示，正余额上界为 `i64::MAX`（与持久化存储 `BIGINT` 一致，既有 `BIGINT` 余额天然落在范围内）；会导致余额超过 `i64::MAX` 的记账返回 `Overflow` 而非截断或回绕。
+    ///
     /// # Errors
     ///
     /// 读不到该账号在该 `currency` 下的余额时返回 `WalletError::Storage`。
@@ -35,13 +37,13 @@ pub trait Wallet {
         &self,
         account: &AccountId,
         currency: Currency,
-    ) -> impl core::future::Future<Output = Result<Money, WalletError<Self::Error>>> + Send;
+    ) -> impl core::future::Future<Output = Result<SignedMoney, WalletError<Self::Error>>> + Send;
 
-    /// 带 `cap` 时，在同一次冻结里原子地检查：该密钥自 `cap.since` 起已结算的花费，加上当前冻结，再加上 `amount`，不超过 `cap.limit`。`cap.limit` 与 `amount` 币种不同时直接拒绝，不换算。幂等按 `(account, request)` 隔离，两个账号可以有同一个 `RequestId`。成功时返回钱包生成的 `HoldId`，每次冻结一个新值。失败时没有 `HoldId`，调用方不得调用 `release`。
+    /// 带 `cap` 时，在同一次冻结里原子地检查：该密钥自 `cap.since` 起已结算的花费，加上当前冻结，再加上 `amount`，不超过 `cap.limit`。`cap.limit` 与 `amount` 币种不同时直接拒绝，不换算。幂等按 `(account, request)` 隔离，两个账号可以有同一个 `RequestId`。成功时返回钱包生成的 `HoldId`，每次冻结一个新值。失败时没有 `HoldId`，调用方不得调用 `release`。账户可用余额为负时（含 `amount` 为 0）一律拒绝新冻结，充值使可用余额恢复非负且足够后自动恢复；冻结准入仅依据 `(account, currency)` 当前锁内的可用余额、冻结额与 `KeyCap`，`OverdraftLimitExceeded` 拒结不改余额与冻结并由告警与人工/充值补结处置。余额检查、限额检查、扣减可用余额、增加冻结额、写账本分录与登记未结束冻结必须按 `(account, currency)` 串行化并原子提交，与同账户并发的 `hold`、`settle`、`release` 和 `credit` 保持一致。
     ///
     /// # Errors
     ///
-    /// 可用余额不足时返回 `WalletError::Rejected(BillingRejection::InsufficientBalance)`。同一个 `account` 和 `request` 已经冻结过时返回 `WalletError::Rejected(BillingRejection::DuplicateRequest)`。超过限额时返回 `WalletError::Rejected(BillingRejection::LimitExceeded)`。币种不一致时返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。金额相加溢出时返回 `WalletError::Rejected(BillingRejection::Overflow)`。存储失败时返回 `WalletError::Storage`。
+    /// 可用余额为负或小于 `amount` 时返回 `WalletError::Rejected(BillingRejection::InsufficientBalance)`。同一个 `account` 和 `request` 已经冻结过时返回 `WalletError::Rejected(BillingRejection::DuplicateRequest)`。超过限额时返回 `WalletError::Rejected(BillingRejection::LimitExceeded)`。币种不一致时返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。金额相加溢出时返回 `WalletError::Rejected(BillingRejection::Overflow)`。存储失败时返回 `WalletError::Storage`。
     fn hold(
         &self,
         account: &AccountId,
@@ -51,11 +53,11 @@ pub trait Wallet {
         amount: Money,
     ) -> impl core::future::Future<Output = Result<HoldId, WalletError<Self::Error>>> + Send;
 
-    /// 结算后冻结结束，没用完的部分退回可用余额。调用方先把实际金额封顶到冻结额。`hold` 是 `Wallet::hold` 返回的那一笔 `HoldId`。`basis` 是这一笔按什么价算的。`settle` 写入的每一条分录，其 `Entry::basis` 都是 `Some(basis)`，与传入值相同，不得改写；冻结和释放写的分录是 `None`。
+    /// 按实际用量结算并结束冻结，不再按冻结额封顶。实际金额小于等于冻结额时，没用完的部分退回可用余额；实际金额大于冻结额时，差额从可用余额补扣，允许可用余额进入小额负余额（USD 默认下限 `-$5.00`，即 `-5_000_000_000` 纳单位）。若补扣后可用余额低于负余额下限，拒绝结算并返回 `OverdraftLimitExceeded`，冻结保持未结束以便告警及充值后补结。实际用量已发生，`settle` 不因密钥 `KeyCap` 拒结或封顶，而是将完整结算金额计入该密钥的累计花费（`Wallet::spent`），若累计花费加上当前冻结与新冻结额超过 `KeyCap`（与 `Wallet::hold` 的 `<= cap.limit` 口径一致），该密钥后续的新 `Wallet::hold` 将被 `LimitExceeded` 拒绝。读取当前可用余额与冻结状态、校验负余额下限、补扣或退回差额、写入复式分录以及标记冻结已结束必须按 `(account, currency)` 串行化并原子提交，与同账户并发的 `hold`、`settle`、`release` 和 `credit` 互斥，防止多笔并发补扣叠加击穿负余额下限。`hold` 是 `Wallet::hold` 返回的那一笔 `HoldId`。`basis` 是这一笔按什么价算的。`settle` 写入的每一条分录，其 `Entry::basis` 都是 `Some(basis)`，与传入值相同，不得改写；冻结和释放写的分录是 `None`。
     ///
     /// # Errors
     ///
-    /// 没有这个 `account` 和 `request` 的记录时返回 `WalletError::Rejected(BillingRejection::HoldNotFound)`。有未结束的冻结、但 `hold` 不是它的 `HoldId` 时返回 `WalletError::Rejected(BillingRejection::HoldMismatch)`，不结算、不释放。`amount.currency` 与冻结币种不同时返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。实际金额超过冻结额时返回 `WalletError::Rejected(BillingRejection::SettlementExceedsHold)`。已经结算过时返回 `WalletError::Rejected(BillingRejection::AlreadySettled)`。这笔冻结已经释放过时返回 `WalletError::Rejected(BillingRejection::AlreadyReleased)`。`basis` 的 `cost` 或 `selling` 中任一单价的币种不受支持（不是 `USD`，含全非 `USD` 与混用币种）时返回 `WalletError::Rejected(BillingRejection::UnsupportedCurrency)`。金额相加溢出，或 `basis.at`、`basis` 的 `cost` 与 `selling` 中任一单价超出可表示范围（超过 `i64::MAX`）时返回 `WalletError::Rejected(BillingRejection::Overflow)`（内存实现与持久化实现保持一致，不记为 `WalletError::Storage`）。存储失败时返回 `WalletError::Storage`。没有未结束的冻结时不比较令牌。
+    /// 没有这个 `account` 和 `request` 的记录时返回 `WalletError::Rejected(BillingRejection::HoldNotFound)`。有未结束的冻结、但 `hold` 不是它的 `HoldId` 时返回 `WalletError::Rejected(BillingRejection::HoldMismatch)`，不结算、不释放。`amount.currency` 与冻结币种不同时返回 `WalletError::Rejected(BillingRejection::CurrencyMismatch)`。`amount.minor_units` 超过账本可表示上限（`i64::MAX`），或金额相加溢出，或 `basis.at`、`basis` 的 `cost` 与 `selling` 中任一单价超出可表示范围（超过 `i64::MAX`）时返回 `WalletError::Rejected(BillingRejection::Overflow)`（内存实现与持久化实现保持一致，不记为 `WalletError::Storage`）。实际金额超出冻结额且从可用余额补扣后会低于负余额下限时返回 `WalletError::Rejected(BillingRejection::OverdraftLimitExceeded)`，冻结保持未结束。已经结算过时返回 `WalletError::Rejected(BillingRejection::AlreadySettled)`。这笔冻结已经释放过时返回 `WalletError::Rejected(BillingRejection::AlreadyReleased)`。`basis` 的 `cost` 或 `selling` 中任一单价的币种不受支持（不是 `USD`，含全非 `USD` 与混用币种）时返回 `WalletError::Rejected(BillingRejection::UnsupportedCurrency)`。存储失败时返回 `WalletError::Storage`。没有未结束的冻结时不比较令牌。
     fn settle(
         &self,
         account: &AccountId,
@@ -65,7 +67,7 @@ pub trait Wallet {
         basis: &PricingBasis,
     ) -> impl core::future::Future<Output = Result<(), WalletError<Self::Error>>> + Send;
 
-    /// 用 `hold` 释放 `Wallet::hold` 返回的那一笔未结束冻结。`hold` 失败时没有 `HoldId`，不得调用本方法。
+    /// 用 `hold` 释放 `Wallet::hold` 返回的那一笔未结束冻结。`hold` 失败时没有 `HoldId`，不得调用本方法。校验 `HoldId`、退回可用余额、写入分录与标记冻结已释放必须按 `(account, currency)` 串行化并原子提交，与并发 `settle` 互斥。
     ///
     /// # Errors
     ///
@@ -135,7 +137,7 @@ pub trait Funding {
         currency: Currency,
     ) -> impl core::future::Future<Output = Result<Opened, FundingError<Self::Error>>> + Send;
 
-    /// 把 `amount` 记入已开户的账户。金额用 `Money` 的整数最小单位，不用浮点。同一账户的同一个 `CreditId` 只入一次：金额相同返回 `Credited::AlreadyApplied`，不再追加分录；金额不同被拒绝，已有分录保持原样。返回 `Credited::Applied` 时，只追加两条金额相等的分录，这两条分录和该 `CreditId` 的幂等记录必须原子地一起提交：借 `LedgerAccount::Funding`、贷同一个 `account` 的 `LedgerAccount::Available(account)`，`reference` 都是同一个 `EntryRef::Credit`，`key` 为 `None`。并发调用或存储失败后的重试，同一账户的同一个 `CreditId` 最多只留下一对完整分录。不修改已有账本行。
+    /// 把 `amount` 记入已开户的账户。金额用 `Money` 的整数最小单位，不用浮点；单笔充值金额 `amount.minor_units` 不得超过 `i64::MAX`（确保入账分录可写入 `BIGINT`），且充值后可用余额加上该账户当前未结束冻结总额（`available + held + amount`）亦不得超过 `i64::MAX`（任一超出均返回 `FundingRejection::Overflow`），确保已接受的充值既可入账也不会阻塞既有未结束冻结的退回或释放。升级启用本契约前，必须对所有既有账户校验 `available + held <= i64::MAX` 并先核销或清理超界记录，避免既有未结束冻结在释放时溢出。同一账户的同一个 `CreditId` 只入一次：金额相同返回 `Credited::AlreadyApplied`，不再追加分录；金额不同被拒绝，已有分录保持原样。返回 `Credited::Applied` 时，只追加两条金额相等的分录，这两条分录和该 `CreditId` 的幂等记录必须原子地一起提交，并与同账户并发的 `Wallet` 操作按 `(account, currency)` 串行化：借 `LedgerAccount::Funding`、贷同一个 `account` 的 `LedgerAccount::Available(account)`，`reference` 都是同一个 `EntryRef::Credit`，`key` 为 `None`。并发调用或存储失败后的重试，同一账户的同一个 `CreditId` 最多只留下一对完整分录。不修改已有账本行。
     ///
     /// # Errors
     ///
