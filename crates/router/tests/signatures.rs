@@ -62,60 +62,250 @@ fn skip_ws(bytes: &[u8], mut index: usize) -> usize {
     index
 }
 
-fn scan_string(bytes: &[u8], open_quote: usize) -> Option<usize> {
+fn hex_value(byte: u8) -> Option<u16> {
+    match byte {
+        b'0'..=b'9' => Some(u16::from(byte - b'0')),
+        b'a'..=b'f' => Some(u16::from(byte - b'a' + 10)),
+        b'A'..=b'F' => Some(u16::from(byte - b'A' + 10)),
+        _ => None,
+    }
+}
+
+fn parse_hex4(bytes: &[u8], start: usize) -> Option<u16> {
+    let slice = bytes.get(start..start + 4)?;
+    let mut value = 0_u16;
+    for &byte in slice {
+        value = (value << 4) | hex_value(byte)?;
+    }
+    Some(value)
+}
+
+fn decode_unicode_escape(bytes: &[u8], start: usize) -> Option<(char, usize)> {
+    let first = parse_hex4(bytes, start)?;
+    let mut next = start + 4;
+    let ch = if (0xd800..=0xdbff).contains(&first) {
+        let Some(rest) = bytes.get(next..) else {
+            return None;
+        };
+        if !rest.starts_with(b"\\u") {
+            return None;
+        }
+        let second = parse_hex4(bytes, next + 2)?;
+        if !(0xdc00..=0xdfff).contains(&second) {
+            return None;
+        }
+        next += 6;
+        let high = u32::from(first - 0xd800) << 10;
+        let low = u32::from(second - 0xdc00);
+        char::from_u32(0x1_0000 + (high | low))?
+    } else if (0xdc00..=0xdfff).contains(&first) {
+        return None;
+    } else {
+        char::from_u32(u32::from(first))?
+    };
+    Some((ch, next))
+}
+
+fn decode_json_string(bytes: &[u8], open_quote: usize) -> Option<(String, usize)> {
     if bytes.get(open_quote) != Some(&b'"') {
         return None;
     }
+    let mut out = Vec::new();
     let mut index = open_quote + 1;
     while index < bytes.len() {
         match bytes[index] {
-            b'\\' => {
-                if index + 1 >= bytes.len() {
-                    return None;
-                }
-                index += 2;
+            b'"' => {
+                let text = String::from_utf8(out).ok()?;
+                return Some((text, index + 1));
             }
-            b'"' => return Some(index + 1),
-            _ => index += 1,
+            0x00..=0x1f => return None,
+            b'\\' => {
+                let escaped = *bytes.get(index + 1)?;
+                match escaped {
+                    b'"' | b'\\' | b'/' => {
+                        out.push(escaped);
+                        index += 2;
+                    }
+                    b'b' => {
+                        out.push(0x08);
+                        index += 2;
+                    }
+                    b'f' => {
+                        out.push(0x0c);
+                        index += 2;
+                    }
+                    b'n' => {
+                        out.push(b'\n');
+                        index += 2;
+                    }
+                    b'r' => {
+                        out.push(b'\r');
+                        index += 2;
+                    }
+                    b't' => {
+                        out.push(b'\t');
+                        index += 2;
+                    }
+                    b'u' => {
+                        let (ch, next) = decode_unicode_escape(bytes, index + 2)?;
+                        let mut buf = [0_u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                        index = next;
+                    }
+                    _ => return None,
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
         }
     }
     None
 }
 
-fn find_top_level_model_value(body: &[u8]) -> Option<(usize, usize)> {
-    const MODEL_KEY: &[u8] = b"\"model\"";
-    let mut index = skip_ws(body, 0);
-    if body.get(index) != Some(&b'{') {
-        return None;
-    }
-    let mut depth = 1_usize;
-    index += 1;
-    while index < body.len() && depth > 0 {
-        match body[index] {
-            b'{' | b'[' => {
-                depth = depth.saturating_add(1);
-                index += 1;
-            }
-            b'}' | b']' => {
-                depth -= 1;
-                index += 1;
-            }
-            b'"' => {
-                let end = scan_string(body, index)?;
-                if depth == 1 && &body[index..end] == MODEL_KEY {
-                    let colon = skip_ws(body, end);
-                    if body.get(colon) == Some(&b':') {
-                        let value_open = skip_ws(body, colon + 1);
-                        let value_end = scan_string(body, value_open)?;
-                        return Some((value_open + 1, value_end - 1));
-                    }
-                }
-                index = end;
-            }
-            _ => index += 1,
+fn escape_json_string(value: &str) -> Vec<u8> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(value.len());
+    for &byte in value.as_bytes() {
+        match byte {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            0x00..=0x1f => out.extend_from_slice(&[
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[usize::from(byte >> 4)],
+                HEX[usize::from(byte & 0x0f)],
+            ]),
+            _ => out.push(byte),
         }
     }
-    None
+    out
+}
+
+fn scan_number(bytes: &[u8], mut index: usize) -> Option<usize> {
+    if bytes.get(index) == Some(&b'-') {
+        index += 1;
+    }
+    match bytes.get(index) {
+        Some(b'0') => index += 1,
+        Some(b'1'..=b'9') => {
+            index += 1;
+            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+                index += 1;
+            }
+        }
+        _ => return None,
+    }
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        if !bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+    }
+    if matches!(bytes.get(index), Some(b'e' | b'E')) {
+        index += 1;
+        if matches!(bytes.get(index), Some(b'+' | b'-')) {
+            index += 1;
+        }
+        if !bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+    }
+    Some(index)
+}
+
+fn scan_value(bytes: &[u8], index: usize) -> Option<usize> {
+    let index = skip_ws(bytes, index);
+    let rest = bytes.get(index..)?;
+    match *rest.first()? {
+        b'"' => decode_json_string(bytes, index).map(|(_, end)| end),
+        b'{' => scan_object(bytes, index, false).map(|(_, end)| end),
+        b'[' => scan_array(bytes, index),
+        b't' => rest.starts_with(b"true").then_some(index + 4),
+        b'f' => rest.starts_with(b"false").then_some(index + 5),
+        b'n' => rest.starts_with(b"null").then_some(index + 4),
+        b'-' | b'0'..=b'9' => scan_number(bytes, index),
+        _ => None,
+    }
+}
+
+fn scan_array(bytes: &[u8], open_bracket: usize) -> Option<usize> {
+    let mut index = skip_ws(bytes, open_bracket + 1);
+    if bytes.get(index) == Some(&b']') {
+        return Some(index + 1);
+    }
+    loop {
+        index = scan_value(bytes, index)?;
+        index = skip_ws(bytes, index);
+        match *bytes.get(index)? {
+            b',' => index += 1,
+            b']' => return Some(index + 1),
+            _ => return None,
+        }
+    }
+}
+
+fn scan_object(
+    bytes: &[u8],
+    open_brace: usize,
+    capture_model: bool,
+) -> Option<(Option<(usize, usize)>, usize)> {
+    let mut index = skip_ws(bytes, open_brace + 1);
+    if bytes.get(index) == Some(&b'}') {
+        return Some((None, index + 1));
+    }
+    let mut model_span = None;
+    loop {
+        index = skip_ws(bytes, index);
+        let (key, key_end) = decode_json_string(bytes, index)?;
+        let colon = skip_ws(bytes, key_end);
+        if bytes.get(colon) != Some(&b':') {
+            return None;
+        }
+        let value_start = skip_ws(bytes, colon + 1);
+        if capture_model && key == "model" {
+            if model_span.is_some() {
+                return None;
+            }
+            let (_, value_end) = decode_json_string(bytes, value_start)?;
+            model_span = Some((value_start + 1, value_end - 1));
+            index = value_end;
+        } else {
+            index = scan_value(bytes, value_start)?;
+        }
+        index = skip_ws(bytes, index);
+        match *bytes.get(index)? {
+            b',' => index += 1,
+            b'}' => return Some((model_span, index + 1)),
+            _ => return None,
+        }
+    }
+}
+
+fn find_top_level_model_value(body: &[u8]) -> Option<(usize, usize)> {
+    let start = skip_ws(body, 0);
+    if body.get(start) != Some(&b'{') {
+        return None;
+    }
+    let (model_span, end) = scan_object(body, start, true)?;
+    if skip_ws(body, end) != body.len() {
+        return None;
+    }
+    model_span
 }
 
 struct Stub;
@@ -149,7 +339,7 @@ impl Adapter for Stub {
     ) -> Result<Vec<u8>, Self::Error> {
         let (start, end) = find_top_level_model_value(upstream_body).ok_or(())?;
         let mut rewritten = upstream_body[..start].to_vec();
-        rewritten.extend_from_slice(upstream_model.0.as_bytes());
+        rewritten.extend_from_slice(&escape_json_string(&upstream_model.0));
         rewritten.extend_from_slice(&upstream_body[end..]);
         Ok(rewritten)
     }
@@ -532,5 +722,85 @@ fn rewrite_model_handles_braces_in_strings_and_json_whitespace() {
     assert_eq!(
         stub.rewrite_model(br#"{"model" : 123, "stream": true}"#, &upstream),
         Err(())
+    );
+}
+
+#[test]
+fn rewrite_model_matches_json_escaped_model_key() {
+    let stub = Stub;
+    let upstream = ModelId(String::from("vendor/m"));
+    assert_eq!(
+        stub.rewrite_model(br#"{"\u006dodel":"m","stream":true}"#, &upstream),
+        Ok(br#"{"\u006dodel":"vendor/m","stream":true}"#.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"m\u006F\u0064el" : "m"}"#, &upstream),
+        Ok(br#"{"m\u006F\u0064el" : "vendor/m"}"#.to_vec())
+    );
+    let nested_and_top = br#"{"tools":{"\u006dodel":"nested"},"\u006dodel":"m"}"#;
+    let nested_and_top_ok = br#"{"tools":{"\u006dodel":"nested"},"\u006dodel":"vendor/m"}"#;
+    assert_eq!(
+        stub.rewrite_model(nested_and_top, &upstream),
+        Ok(nested_and_top_ok.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"tools":{"\u006dodel":"nested"}}"#, &upstream),
+        Err(())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"model":"a","\u006dodel":"b"}"#, &upstream),
+        Err(())
+    );
+    let with_surrogate = br#"{"emoji":"\uD83D\uDE00","\u006dodel":"m"}"#;
+    let with_surrogate_ok = br#"{"emoji":"\uD83D\uDE00","\u006dodel":"vendor/m"}"#;
+    assert_eq!(
+        stub.rewrite_model(with_surrogate, &upstream),
+        Ok(with_surrogate_ok.to_vec())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"bad":"\uD800","model":"m"}"#, &upstream),
+        Err(())
+    );
+}
+
+#[test]
+fn rewrite_model_rejects_unclosed_or_malformed_object() {
+    let stub = Stub;
+    let upstream = ModelId(String::from("vendor/m"));
+    assert_eq!(stub.rewrite_model(br#"{"model":"m""#, &upstream), Err(()));
+    assert_eq!(
+        stub.rewrite_model(br#"{"model":"m","stream":true"#, &upstream),
+        Err(())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"model":"m","nested":{"a":1}"#, &upstream),
+        Err(())
+    );
+    assert_eq!(stub.rewrite_model(br#"{"model":"m"]"#, &upstream), Err(()));
+    assert_eq!(
+        stub.rewrite_model(br#"{"model":"m"} trailing"#, &upstream),
+        Err(())
+    );
+    assert_eq!(
+        stub.rewrite_model(br#"{"model":"m","tail":"unterminated"#, &upstream),
+        Err(())
+    );
+}
+
+#[test]
+fn rewrite_model_escapes_replacement_model_as_json_string() {
+    let stub = Stub;
+    let body = br#"{"model":"m","stream":true}"#;
+    let special = ModelId(String::from("vendor/\"m\"\\n\n\t\r\x08\x0c\x01"));
+    let expected = br#"{"model":"vendor/\"m\"\\n\n\t\r\b\f\u0001","stream":true}"#;
+    assert_eq!(stub.rewrite_model(body, &special), Ok(expected.to_vec()));
+    assert_eq!(
+        stub.rewrite_model(expected, &ModelId(String::from("plain"))),
+        Ok(br#"{"model":"plain","stream":true}"#.to_vec())
+    );
+    let utf8_model = ModelId(String::from("渠道/模型"));
+    assert_eq!(
+        stub.rewrite_model(body, &utf8_model),
+        Ok(r#"{"model":"渠道/模型","stream":true}"#.as_bytes().to_vec())
     );
 }
