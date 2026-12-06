@@ -39,7 +39,7 @@ pub trait Wallet {
         currency: Currency,
     ) -> impl core::future::Future<Output = Result<SignedMoney, WalletError<Self::Error>>> + Send;
 
-    /// 带 `cap` 时，在同一次冻结里原子地检查：该密钥自 `cap.since` 起已结算的花费，加上当前冻结，再加上 `amount`，不超过 `cap.limit`。`cap.limit` 与 `amount` 币种不同时直接拒绝，不换算。幂等按 `(account, request)` 隔离，两个账号可以有同一个 `RequestId`。成功时返回钱包生成的 `HoldId`，每次冻结一个新值。失败时没有 `HoldId`，调用方不得调用 `release`。账户可用余额为负时（含 `amount` 为 0）一律拒绝新冻结，充值使可用余额恢复非负且足够后自动恢复；此外，当账户存在因 `OverdraftLimitExceeded` 拒结而未结清的挂起欠款时，调用方或网关不得通过 0 额冻结继续放行新请求，须等充值并结清该笔欠款后恢复。余额检查、限额检查、扣减可用余额、增加冻结额、写账本分录与登记未结束冻结必须按 `(account, currency)` 串行化并原子提交，与同账户并发的 `hold`、`settle`、`release` 和 `credit` 保持一致。
+    /// 带 `cap` 时，在同一次冻结里原子地检查：该密钥自 `cap.since` 起已结算的花费，加上当前冻结，再加上 `amount`，不超过 `cap.limit`。`cap.limit` 与 `amount` 币种不同时直接拒绝，不换算。幂等按 `(account, request)` 隔离，两个账号可以有同一个 `RequestId`。成功时返回钱包生成的 `HoldId`，每次冻结一个新值。失败时没有 `HoldId`，调用方不得调用 `release`。账户可用余额为负时（含 `amount` 为 0）一律拒绝新冻结，充值使可用余额恢复非负且足够后自动恢复；冻结准入仅依据 `(account, currency)` 当前锁内的可用余额、冻结额与 `KeyCap`，`OverdraftLimitExceeded` 拒结不改余额与冻结并由告警与人工/充值补结处置。余额检查、限额检查、扣减可用余额、增加冻结额、写账本分录与登记未结束冻结必须按 `(account, currency)` 串行化并原子提交，与同账户并发的 `hold`、`settle`、`release` 和 `credit` 保持一致。
     ///
     /// # Errors
     ///
