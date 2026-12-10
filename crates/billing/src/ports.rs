@@ -9,8 +9,11 @@ use crate::model::{
     PendingHold, PricingBasis, SellingPriceVersion,
 };
 
+/// 按用量计算应付金额的计价端口。
 pub trait Pricing {
+    /// 输入的用量类型。
     type Usage;
+    /// 查价或计价失败的错误类型。
     type Error;
 
     /// # Errors
@@ -25,7 +28,9 @@ pub trait Quoted {
     fn version(&self) -> &SellingPriceVersion;
 }
 
+/// 账户余额、冻结、结算、释放与限额花费统计的钱包端口。
 pub trait Wallet {
+    /// 底层存储失败的错误类型。
     type Error;
 
     /// 返回账户在该 `currency` 下的真实可用余额（含负余额，不截断为 0）。`SignedMoney` 以 `i64` 最小单位表示，正余额上界为 `i64::MAX`（与持久化存储 `BIGINT` 一致，既有 `BIGINT` 余额天然落在范围内）；会导致余额超过 `i64::MAX` 的记账返回 `Overflow` 而非截断或回绕。
@@ -111,7 +116,9 @@ pub trait Wallet {
     ) -> impl core::future::Future<Output = Result<Vec<PendingHold>, WalletError<Self::Error>>> + Send;
 }
 
+/// 仅追加复式分录的账本写入端口。
 pub trait Ledger {
+    /// 底层存储失败的错误类型。
     type Error;
 
     /// # Errors
@@ -123,7 +130,9 @@ pub trait Ledger {
     ) -> impl core::future::Future<Output = Result<(), WalletError<Self::Error>>> + Send;
 }
 
+/// 账户开户与管理员入账的资金端口。
 pub trait Funding {
+    /// 底层存储失败的错误类型。
     type Error;
 
     /// 为 `account` 在 `currency` 下开户。第一次返回 `Opened::Created`，余额为 0。同一账户同一币种再开返回 `Opened::AlreadyOpen`，不改余额，也不写账本行。

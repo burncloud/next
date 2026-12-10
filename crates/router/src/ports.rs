@@ -3,7 +3,9 @@ use kernel::model::{ChannelId, CustomerType, ModelId};
 
 use crate::model::{ChannelCandidate, ModelAverages, NoResponse, Prepared, UpstreamReply};
 
+/// 异步按块读取上游或响应字节流的端口。
 pub trait ByteStream: Send {
+    /// 传输层读取失败的错误类型。
     type Error;
 
     /// 返回 `None` 表示传输层读完，`Some(Err)` 表示读取中断。
@@ -12,7 +14,9 @@ pub trait ByteStream: Send {
     ) -> impl core::future::Future<Output = Option<Result<Vec<u8>, Self::Error>>> + Send;
 }
 
+/// 增量解析上游响应字节并提取 token 用量的计量器端口。
 pub trait UsageMeter: Send {
+    /// 协议解析或用量读取失败的错误类型。
     type Error;
 
     /// 按到达顺序传入上游响应体，字节可以在任意位置切开。返回 `Err` 之后，调用方仍要继续传入后续字节、继续向客户端转发、继续读完上游，不能因此中断；之后的 `feed` 和 `finish` 都返回 `Err`。
@@ -36,8 +40,11 @@ pub trait UsageMeter: Send {
     fn finish(self) -> Result<TokenUsage, Self::Error>;
 }
 
+/// 请求协议适配器：解析请求体、估算冻结上限并按渠道改写上游模型名。
 pub trait Adapter {
+    /// 请求解析或改写失败的错误类型。
     type Error;
+    /// 该适配器产出的响应体用量计量器类型。
     type Meter: UsageMeter;
 
     /// `limit` 是冻结用的用量上限：`cached_input_tokens` 为 0；`output_tokens` 取请求的最大输出，请求没带时取实现给该模型配置的最大输出上限。`upstream_body` 是发给上游的请求体。请求没带 `service_tier` 时按 `default` 写入 `upstream_body`；其他档位是不支持的计费档位。最大输出上限仍不能按默认值估算。
@@ -60,8 +67,11 @@ pub trait Adapter {
     ) -> Result<Vec<u8>, Self::Error>;
 }
 
+/// 按渠道向上游发起推理调用的传输端口。
 pub trait Upstream {
+    /// 调用上游失败或未登记渠道时的错误类型。
     type Error;
+    /// 上游返回的响应体字节流类型。
     type Body: ByteStream;
 
     /// 把已登记渠道上、收到响应头之前的 `call` 错误归类为连接失败或超时。
