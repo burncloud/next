@@ -12,8 +12,11 @@ use crate::events::{
 };
 use crate::model::{ReconcileQuote, Reply, Suspended};
 
+/// 网关单次请求端到端编排入口端口。
 pub trait Gateway {
+    /// 编排失败或业务拒绝转换后的错误类型。
     type Error: From<Rejection>;
+    /// 返回给客户端的响应体字节流类型。
     type Body: ByteStream;
 
     /// 按顺序执行：认证、限流、确定 `RequestId`、读请求时刻 `at`、读账户的 `CustomerType`、列出官网模型已上架的渠道并对每个渠道按同一个 `at` 取快照、由 `ChannelRanker` 排序、估算冻结额并冻结、按顺序对每个渠道先 `Adapter::rewrite_model`（改成该渠道 `ModelRoute::upstream_model`）再调用上游、边读边转发、结算。有 `idempotency_key` 时按账号用它，否则 `RequestIds::next_id` 生成，且每次都不能与之前重复。没有 `RequestsPerMinute` 时不限流。冻结额是各候选渠道快照对 `limit` 计价的最大值，结算用实际渠道自己的那份快照，并把 `PricingBasis` 交给 `Wallet::settle`。取不到价的渠道（没有价格、价格为 0，或快照含零价、非 `USD`、单价超过 `i64::MAX` 等不可入账坏行）不参与，并发 `Fault`；一个渠道都不剩时拒绝，不冻结。`Wallet::hold` 成功时返回这一笔冻结的 `HoldId`。之后的 `settle` 和 `release` 必须带上它。`hold` 失败时没有 `HoldId`，不得调用 `release`。
@@ -57,7 +60,9 @@ pub trait Spawn: Send + Sync + 'static {
 
 /// 每个请求先读一次请求时刻 `at`，再对每个候选渠道按同一个 `at` 各取一份快照。快照既能计价（`Pricing`），也能交出它背后的售价版本（`Quoted`），网关据此构造 `PricingBasis`。冻结取各份快照对冻结用量上限计价的最大值，结算只用实际渠道自己的那份。没有价格或价格为 0 的渠道不得参与，没有一个渠道能用时不得冻结。
 pub trait PriceSource: Send + Sync + 'static {
+    /// 支持计价并携带售价版本的价格快照类型。
     type Prices: Pricing<Usage = ModelUsage, Error: Send> + Quoted + Send + 'static;
+    /// 读取或校验价格快照失败的错误类型。
     type Error: core::fmt::Debug + Send;
 
     /// `model` 是官网模型名。取 `at` 时刻已生效的售价版本，不读还没通过检查的候选价。
@@ -111,6 +116,7 @@ pub trait Report: Send + Sync + 'static {
 /// - 创建超过 24 小时且先查用量后仍确认读不到用量（仅限 `Suspended::UsageUnreadable`）：原子执行释放并触发 `HoldExpiredReleased` 告警；
 /// - `Suspended::SettleUnfinished` 即使超过 24 小时也不得自动释放，只持续告警等待充值或人工补结。账本只插入，不改已有行；只使用 `USD`。
 pub trait Reconciliation: Send + Sync + 'static {
+    /// 底层钱包或挂起名单存储失败的错误类型。
     type Error: Send;
 
     /// 返回仍挂起的冻结，按 `created_at`、账户、请求排序。没有则空列表。

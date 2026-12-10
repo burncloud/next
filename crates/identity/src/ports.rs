@@ -3,7 +3,9 @@ use kernel::model::{AccountId, CustomerType, KeyId, UnixMillis};
 use crate::errors::KeyLifecycleError;
 use crate::model::{Admission, IssuedKey, KeyLimit, Principal, RequestsPerMinute};
 
+/// 请求路径上的 API Key 鉴权与限额查询端口。
 pub trait ApiKeys {
+    /// 底层校验或查询失败的错误类型。
     type Error;
 
     /// # Errors
@@ -23,7 +25,9 @@ pub trait ApiKeys {
     ) -> impl core::future::Future<Output = Result<Option<KeyLimit>, Self::Error>> + Send;
 }
 
+/// 按 API Key 执行滑动窗口限流的端口。
 pub trait RateLimiter {
+    /// 底层读写限流计数失败的错误类型。
     type Error;
 
     /// 按密钥统计 `now` 往前 60 秒内放行过的请求数（滑动窗口）。未达 `limit` 时原子地计入本次并返回 `Admission::Allowed`；已达到时返回 `Admission::Throttled`，不计入。
@@ -78,6 +82,7 @@ pub trait KeyLifecycle {
 
 /// 读账户设置。客户类型按账户保存，账户下所有 key 统一，不按 key、不按请求。
 pub trait CustomerTypes {
+    /// 底层读取客户类型失败的错误类型。
     type Error;
 
     /// 账户没设置过客户类型时返回 `CustomerType::Stable`。
