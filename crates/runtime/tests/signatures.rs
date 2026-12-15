@@ -156,7 +156,7 @@ fn events_carry_account_and_actual_cost() {
         detail: String::new(),
     };
     let expired = HoldExpiredReleased {
-        hold: HoldId(String::from("h-exp")),
+        hold: HoldId::new(String::from("h-exp")),
         request: unreadable.request.clone(),
         account: unreadable.account.clone(),
         key: unreadable.key.clone(),
@@ -205,16 +205,19 @@ impl Pricing for Prices {
 }
 
 fn sold(channel: &ChannelId, model: &ModelId, at: UnixMillis) -> SellingPriceVersion {
-    SellingPriceVersion {
-        id: SellingPriceVersionId(String::from("sp-1")),
-        channel: channel.clone(),
-        model: model.clone(),
-        cost: prices(100, 20, 40),
-        selling: prices(105, 21, 42),
-        effective_at: at,
-        official: OfficialPriceVersionId(String::from("op-1")),
-        discount: DiscountVersionId(String::from("dv-1")),
-    }
+    SellingPriceVersion::new(
+        (
+            SellingPriceVersionId::new(String::from("sp-1")),
+            channel.clone(),
+            model.clone(),
+        ),
+        (prices(100, 20, 40), prices(105, 21, 42)),
+        at,
+        (
+            OfficialPriceVersionId::new(String::from("op-1")),
+            DiscountVersionId::new(String::from("dv-1")),
+        ),
+    )
 }
 
 struct Source(bool);
@@ -308,14 +311,10 @@ impl Report for Reporter {
 }
 
 fn usage(model: &str, input_tokens: u64) -> ModelUsage {
-    ModelUsage {
-        model: ModelId::new(String::from(model)),
-        tokens: TokenUsage {
-            input_tokens,
-            cached_input_tokens: 0,
-            output_tokens: 0,
-        },
-    }
+    ModelUsage::new(
+        ModelId::new(String::from(model)),
+        TokenUsage::new(input_tokens, 0, 0),
+    )
 }
 
 #[test]
@@ -353,14 +352,14 @@ fn usd(minor_units: u64) -> Money {
 }
 
 fn hold(id: &str, account: &str, request: &str, at: u64, minor: u64) -> PendingHold {
-    PendingHold {
-        hold: HoldId(String::from(id)),
-        account: AccountId::new(String::from(account)),
-        request: RequestId::new(String::from(request)),
-        key: KeyId::new(String::from("k")),
-        amount: usd(minor),
-        created_at: UnixMillis::new(at),
-    }
+    PendingHold::new(
+        HoldId::new(String::from(id)),
+        AccountId::new(String::from(account)),
+        RequestId::new(String::from(request)),
+        KeyId::new(String::from("k")),
+        usd(minor),
+        UnixMillis::new(at),
+    )
 }
 
 fn pending_of(item: &Suspended) -> &PendingHold {
@@ -381,23 +380,19 @@ fn basis_of(item: &Suspended) -> Option<&PricingBasis> {
 }
 
 fn prices(input: u64, cached: u64, output: u64) -> TokenPrices {
-    TokenPrices {
-        input: usd(input),
-        cached_input: usd(cached),
-        output: usd(output),
-    }
+    TokenPrices::new(usd(input), usd(cached), usd(output))
 }
 
 fn basis(channel: &str) -> PricingBasis {
-    PricingBasis {
-        channel: ChannelId::new(String::from(channel)),
-        model: ModelId::new(String::from("m")),
-        price: SellingPriceVersionId(String::from("sp-1")),
-        cost: prices(100, 20, 40),
-        selling: prices(105, 21, 42),
-        customer: CustomerType::Stable,
-        at: UnixMillis::new(5),
-    }
+    PricingBasis::new(
+        ChannelId::new(String::from(channel)),
+        ModelId::new(String::from("m")),
+        SellingPriceVersionId::new(String::from("sp-1")),
+        prices(100, 20, 40),
+        prices(105, 21, 42),
+        CustomerType::Stable,
+        UnixMillis::new(5),
+    )
 }
 
 fn wallet_reject(rejection: BillingRejection) -> ReconcileError<()> {
@@ -692,7 +687,7 @@ fn reconciliation_keeps_the_hold_id() {
     let release = pending_of(&rows[2]).clone();
     let settle = pending_of(&rows[3]).clone();
     let mut forged = unreadable.clone();
-    forged.hold = HoldId(String::from("other"));
+    forged.hold = HoldId::new(String::from("other"));
     let unknown = hold("x", "z", "rx", 1, 3);
     let mismatch = wallet_reject(BillingRejection::HoldMismatch);
     settle_is(
@@ -887,15 +882,15 @@ fn suspended_holds_carry_the_basis_of_the_channel_that_served_them() {
 
 fn basis_from<P: Quoted>(quoted: &P, customer: CustomerType, at: UnixMillis) -> PricingBasis {
     let version = quoted.version();
-    PricingBasis {
-        channel: version.channel.clone(),
-        model: version.model.clone(),
-        price: version.id.clone(),
-        cost: version.cost,
-        selling: version.selling,
+    PricingBasis::new(
+        version.channel.clone(),
+        version.model.clone(),
+        version.id.clone(),
+        version.cost,
+        version.selling,
         customer,
         at,
-    }
+    )
 }
 
 struct Recorder(Mutex<Vec<(HoldId, Money, PricingBasis)>>);
@@ -984,7 +979,7 @@ fn snapshot_gives_the_basis_that_settle_receives() {
         (
             &channel,
             &model,
-            &SellingPriceVersionId(String::from("sp-1"))
+            &SellingPriceVersionId::new(String::from("sp-1"))
         )
     );
     assert_eq!(
@@ -996,7 +991,7 @@ fn snapshot_gives_the_basis_that_settle_receives() {
     let wallet = Recorder(Mutex::new(Vec::new()));
     let account = AccountId::new(String::from("a"));
     let request = RequestId::new(String::from("r"));
-    let hold = HoldId(String::from("h"));
+    let hold = HoldId::new(String::from("h"));
     let amount = usd(3);
     assert_eq!(
         poll_once(wallet.settle(&account, &request, &hold, amount, &basis)),
