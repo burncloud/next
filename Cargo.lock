@@ -18,6 +18,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "compute"
+version = "0.10.0"
+dependencies = [
+ "kernel",
+]
+
+[[package]]
 name = "identity"
 version = "0.10.0"
 dependencies = [
