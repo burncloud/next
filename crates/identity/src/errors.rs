@@ -4,6 +4,7 @@
 /// `UnknownKey`：没有这个 `KeyId`。
 /// `AlreadyInactive`：这把 key 已经吊销或已经禁用，不能再吊销，也不能再禁用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum KeyLifecycleRejection {
     /// 账户不存在或当前不能给该账户发 key。
     AccountUnavailable,
@@ -15,6 +16,7 @@ pub enum KeyLifecycleRejection {
 
 /// 发 key、吊销或禁用的失败。`Rejected` 是业务拒绝，`Storage` 是存储失败，`E` 由实现定义。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum KeyLifecycleError<E> {
     /// 业务拒绝。
     Rejected(KeyLifecycleRejection),
@@ -24,6 +26,7 @@ pub enum KeyLifecycleError<E> {
 
 /// 拒绝结果不代表副作用已提交。状态不明时先按原标识核实，不能换号重放。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AccessError {
     /// 未授权或已撤权。
     Denied,
