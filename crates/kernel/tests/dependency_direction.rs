@@ -7,7 +7,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const EDGES: [(&str, &str); 14] = [
+const EDGES: [(&str, &str); 15] = [
+    ("network", "kernel"),
     ("inference", "kernel"),
     ("inference", "compute"),
     ("compute", "kernel"),
@@ -91,7 +92,7 @@ struct Loaded {
 fn rank(name: &str) -> Option<u8> {
     match name {
         "kernel" => Some(0),
-        "identity" | "billing" | "supply" | "compute" => Some(1),
+        "identity" | "billing" | "supply" | "compute" | "network" => Some(1),
         "router" | "commerce" | "inference" => Some(2),
         "runtime" => Some(3),
         _ => None,
@@ -283,6 +284,7 @@ fn workspace_follows_direction() {
         Err(fault) => panic!("{fault}"),
     };
     for name in [
+        "network",
         "inference",
         "compute",
         "commerce",

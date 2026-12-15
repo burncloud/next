@@ -7,6 +7,7 @@ members = [
     "crates/supply",
     "crates/router",
     "crates/runtime",
+    "crates/network",
     "crates/inference",
     "crates/compute",
     "crates/commerce",
