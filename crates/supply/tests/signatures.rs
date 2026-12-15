@@ -42,6 +42,7 @@ impl Catalog for Exact {
 fn rejection_code(reason: CatalogRejection) -> u8 {
     match reason {
         CatalogRejection::UnknownModel => 0,
+        _ => panic!("unrecognized contract variant"),
     }
 }
 

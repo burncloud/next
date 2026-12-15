@@ -4,6 +4,7 @@ pub use kernel::model::ChannelId;
 
 /// 一个模型对应一个渠道。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ModelRoute {
     /// 与查询用的 `ModelId` 逐字相同，是官网模型名，用于对外展示、取价和账单。
     pub model: ModelId,
@@ -29,6 +30,7 @@ use kernel::model::{AccountId, PlatformId, RequestId, UnixMillis};
 
 /// 供应主体的版本化记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Supplier {
     /// 供应商标识。
     pub id: String,
@@ -52,6 +54,7 @@ impl Supplier {
 
 /// 平台的唯一归属。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Platform {
     /// 平台。
     pub id: PlatformId,
@@ -78,6 +81,7 @@ impl Platform {
 
 /// 渠道配置仅接受受管凭据引用。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RouteConfig {
     /// 渠道。
     pub channel: ChannelId,
@@ -113,6 +117,7 @@ impl RouteConfig {
 
 /// 区分渠道开关、健康和配额。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Availability {
     /// 仅登记。
     Registered,
@@ -128,6 +133,7 @@ pub enum Availability {
 
 /// 单一渠道的完整供应清单，旧版本不能覆盖新快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Snapshot {
     /// 来源渠道。
     pub channel: ChannelId,
@@ -163,6 +169,7 @@ impl Snapshot {
 
 /// 本次原子发布的变更。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CatalogChange {
     /// 新增或更新。
     pub added: Vec<ModelRoute>,
@@ -186,6 +193,7 @@ impl CatalogChange {
 
 /// 当前物理容量与承诺限额分别记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Capacity {
     /// 渠道。
     pub channel: ChannelId,
@@ -225,6 +233,7 @@ impl Capacity {
 
 /// 预留与实际尝试唯一关联。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Reservation {
     /// 账户。
     pub account: AccountId,
@@ -260,6 +269,7 @@ impl Reservation {
 
 /// 释放槽位与消费调用额度分离。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CapacityResult {
     /// 可核实未发送。
     Unused,

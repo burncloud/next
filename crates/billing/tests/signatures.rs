@@ -159,6 +159,7 @@ fn rejection_code(reason: BillingRejection) -> u8 {
         BillingRejection::Overflow => 9,
         BillingRejection::HoldMismatch => 10,
         BillingRejection::UnsupportedCurrency => 11,
+        _ => panic!("unrecognized contract variant"),
     }
 }
 
@@ -241,6 +242,7 @@ fn ledger_account_code(account: &LedgerAccount) -> u8 {
         LedgerAccount::Held(_) => 1,
         LedgerAccount::Revenue => 2,
         LedgerAccount::Funding => 3,
+        _ => panic!("unrecognized ledger account"),
     }
 }
 
@@ -248,6 +250,7 @@ fn reference_code(reference: &EntryRef) -> u8 {
     match reference {
         EntryRef::Request(_) => 0,
         EntryRef::Credit(_) => 1,
+        _ => panic!("unrecognized contract variant"),
     }
 }
 
@@ -297,6 +300,7 @@ const fn accepts_currency(currency: Currency) -> bool {
     match currency {
         Currency::Usd => true,
         Currency::Cny => false,
+        _ => panic!("unrecognized contract variant"),
     }
 }
 
@@ -406,6 +410,7 @@ fn funding_code(reason: FundingRejection) -> u8 {
         FundingRejection::NotOpened => 3,
         FundingRejection::ConflictingCredit => 4,
         FundingRejection::Overflow => 5,
+        _ => panic!("unrecognized contract variant"),
     }
 }
 
@@ -592,6 +597,7 @@ fn price_code(reason: PriceVersionRejection) -> u8 {
     match reason {
         PriceVersionRejection::NoEffectiveVersion => 0,
         PriceVersionRejection::DuplicateEffectiveAt => 1,
+        _ => panic!("unrecognized contract variant"),
     }
 }
 

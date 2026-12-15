@@ -68,6 +68,7 @@ fn windows_and_reassignment_do_not_change_workload_identity() {
     ] {
         match choice {
             CustomerType::Cheapest | CustomerType::Stable | CustomerType::Quality => {}
+            _ => panic!("unrecognized routing preference"),
         }
     }
 }
