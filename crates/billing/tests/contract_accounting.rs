@@ -121,18 +121,15 @@ fn review_and_invoice_outcomes_preserve_uncertainty() {
 #[test]
 fn unmatched_invoice_needs_no_invented_local_reference() {
     let external = InvoiceLine {
-        channel: ChannelId("channel".into()),
+        channel: ChannelId::new("channel".into()),
         invoice: "invoice".into(),
         line: "1".into(),
         trace: "unknown".into(),
-        amount: Money {
-            currency: Currency::Usd,
-            minor_units: 7,
-        },
-        at: UnixMillis(100),
+        amount: Money::new(Currency::Usd, 7),
+        at: UnixMillis::new(100),
     };
     let mismatch = Discrepancy {
-        account: AccountId("scope".into()),
+        account: AccountId::new("scope".into()),
         reference: ReconcileTarget::External(external.clone()),
         reason: Difference::Unmatched,
         evidence: "report".into(),

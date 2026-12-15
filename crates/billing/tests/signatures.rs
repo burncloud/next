@@ -30,12 +30,12 @@ impl Pricing for Stub {
         if usage.model.0.is_empty() {
             return Err(());
         }
-        Ok(Money {
-            currency: Currency::Usd,
-            minor_units: usage.tokens.input_tokens
+        Ok(Money::new(
+            Currency::Usd,
+            usage.tokens.input_tokens
                 + usage.tokens.cached_input_tokens
                 + usage.tokens.output_tokens,
-        })
+        ))
     }
 }
 
@@ -165,15 +165,12 @@ fn rejection_code(reason: BillingRejection) -> u8 {
 #[test]
 fn wallet_ledger_and_pricing_signatures_are_usable() {
     let wallet = Stub;
-    let account = AccountId(String::new());
-    let request = RequestId(String::new());
-    let key = KeyId(String::new());
-    let amount = Money {
-        currency: Currency::Usd,
-        minor_units: 0,
-    };
+    let account = AccountId::new(String::new());
+    let request = RequestId::new(String::new());
+    let key = KeyId::new(String::new());
+    let amount = Money::new(Currency::Usd, 0);
     let cap = KeyCap {
-        since: UnixMillis(0),
+        since: UnixMillis::new(0),
         limit: amount,
     };
     let hold = HoldId(String::from("owned"));
@@ -182,11 +179,11 @@ fn wallet_ledger_and_pricing_signatures_are_usable() {
     drive(wallet.settle(&account, &request, &hold, amount, &basis("ch-a", 1)));
     drive(wallet.release(&account, &request, &hold));
     drive(wallet.held(&account, &request));
-    drive(wallet.spent(&key, Currency::Usd, UnixMillis(0)));
-    drive(wallet.open_holds_created_before(UnixMillis(0)));
+    drive(wallet.spent(&key, Currency::Usd, UnixMillis::new(0)));
+    drive(wallet.open_holds_created_before(UnixMillis::new(0)));
     drive(Ledger::record(&wallet, &[]));
     let usage = ModelUsage {
-        model: ModelId(String::from("gpt-4o-mini")),
+        model: ModelId::new(String::from("gpt-4o-mini")),
         tokens: TokenUsage {
             input_tokens: 1,
             cached_input_tokens: 2,
@@ -195,29 +192,23 @@ fn wallet_ledger_and_pricing_signatures_are_usable() {
     };
     assert_eq!(
         Pricing::price(&wallet, &usage),
-        Ok(Money {
-            currency: Currency::Usd,
-            minor_units: 7,
-        })
+        Ok(Money::new(Currency::Usd, 7))
     );
     let unpriced = ModelUsage {
-        model: ModelId(String::new()),
+        model: ModelId::new(String::new()),
         ..usage
     };
     assert_eq!(Pricing::price(&wallet, &unpriced), Err(()));
     assert_ne!(
-        ModelId(String::from("gpt-4o")),
-        ModelId(String::from("GPT-4o"))
+        ModelId::new(String::from("gpt-4o")),
+        ModelId::new(String::from("GPT-4o"))
     );
     assert_eq!(rejection_code(BillingRejection::DuplicateRequest), 1);
     assert_eq!(rejection_code(BillingRejection::OverdraftLimitExceeded), 5);
     assert_eq!(rejection_code(BillingRejection::HoldMismatch), 10);
     assert_eq!(rejection_code(BillingRejection::UnsupportedCurrency), 11);
     assert_eq!(DEFAULT_USD_OVERDRAFT_LIMIT, 5_000_000_000);
-    let negative = SignedMoney {
-        currency: Currency::Usd,
-        minor_units: -5_000_000_000,
-    };
+    let negative = SignedMoney::new(Currency::Usd, -5_000_000_000);
     assert_eq!(negative.minor_units, -5_000_000_000);
     assert_ne!(
         BillingRejection::UnsupportedCurrency,
@@ -268,18 +259,15 @@ fn reference_code(reference: &EntryRef) -> u8 {
 
 #[test]
 fn credit_debits_funding_and_credits_available() {
-    let amount = Money {
-        currency: Currency::Usd,
-        minor_units: 500,
-    };
-    let customer = AccountId(String::from("a"));
+    let amount = Money::new(Currency::Usd, 500);
+    let customer = AccountId::new(String::from("a"));
     let funding = Entry {
-        reference: EntryRef::Credit(CreditId(String::from("c-1"))),
+        reference: EntryRef::Credit(CreditId::new(String::from("c-1"))),
         account: LedgerAccount::Funding,
         key: None,
         direction: Direction::Debit,
         amount,
-        at: UnixMillis(1),
+        at: UnixMillis::new(1),
         basis: None,
     };
     let available = Entry {
@@ -427,10 +415,7 @@ fn funding_code(reason: FundingRejection) -> u8 {
 }
 
 fn usd(minor_units: u64) -> Money {
-    Money {
-        currency: Currency::Usd,
-        minor_units,
-    }
+    Money::new(Currency::Usd, minor_units)
 }
 
 fn rejected(reason: FundingRejection) -> Result<Credited, FundingError<()>> {
@@ -443,14 +428,14 @@ fn funding_open_and_credit_cover_the_rejections() {
         opened: RefCell::new(Vec::new()),
         posted: RefCell::new(Vec::new()),
     };
-    let account = AccountId(String::from("a"));
-    let credit = CreditId(String::from("c-1"));
+    let account = AccountId::new(String::from("a"));
+    let credit = CreditId::new(String::from("c-1"));
     ready(
         funds.credit(&account, &credit, usd(1)),
         rejected(FundingRejection::NotOpened),
     );
     ready(
-        funds.credit(&account, &CreditId(String::new()), usd(1)),
+        funds.credit(&account, &CreditId::new(String::new()), usd(1)),
         rejected(FundingRejection::EmptyCreditId),
     );
     ready(
@@ -496,13 +481,10 @@ fn funding_rejects_unsupported_currency_and_overflow() {
         opened: RefCell::new(Vec::new()),
         posted: RefCell::new(Vec::new()),
     };
-    let account = AccountId(String::from("a"));
-    let other = AccountId(String::from("b"));
-    let credit = CreditId(String::from("c-max"));
-    let cny = Money {
-        currency: Currency::Cny,
-        minor_units: 1,
-    };
+    let account = AccountId::new(String::from("a"));
+    let other = AccountId::new(String::from("b"));
+    let credit = CreditId::new(String::from("c-max"));
+    let cny = Money::new(Currency::Cny, 1);
     ready(
         funds.open_account(&account, Currency::Cny),
         Err(FundingError::Rejected(
@@ -532,7 +514,7 @@ fn funding_rejects_unsupported_currency_and_overflow() {
         Ok(Credited::AlreadyApplied),
     );
     ready(
-        funds.credit(&account, &CreditId(String::from("c-more")), usd(1)),
+        funds.credit(&account, &CreditId::new(String::from("c-more")), usd(1)),
         rejected(FundingRejection::Overflow),
     );
     assert_eq!(
@@ -555,11 +537,11 @@ fn funding_rejects_unsupported_currency_and_overflow() {
 fn sample_pending() -> PendingHold {
     PendingHold {
         hold: HoldId(String::from("owned")),
-        account: AccountId(String::from("a")),
-        request: RequestId(String::from("r")),
-        key: KeyId(String::from("k")),
+        account: AccountId::new(String::from("a")),
+        request: RequestId::new(String::from("r")),
+        key: KeyId::new(String::from("k")),
         amount: usd(10),
-        created_at: UnixMillis(100),
+        created_at: UnixMillis::new(100),
     }
 }
 
@@ -567,10 +549,10 @@ fn sample_pending() -> PendingHold {
 fn open_hold_id_is_passed_to_settle_and_release() {
     let wallet = Stub;
     ready(
-        wallet.open_holds_created_before(UnixMillis(100)),
+        wallet.open_holds_created_before(UnixMillis::new(100)),
         Ok(Vec::new()),
     );
-    let listed = take_ready(wallet.open_holds_created_before(UnixMillis(200)));
+    let listed = take_ready(wallet.open_holds_created_before(UnixMillis::new(200)));
     assert!(matches!(
         listed,
         Some(Ok(ref holds)) if holds.len() == 1
@@ -592,8 +574,8 @@ fn open_hold_id_is_passed_to_settle_and_release() {
 
 #[test]
 fn credit_and_request_references_never_collide() {
-    let request = EntryRef::Request(RequestId(String::from("x")));
-    let credit = EntryRef::Credit(CreditId(String::from("x")));
+    let request = EntryRef::Request(RequestId::new(String::from("x")));
+    let credit = EntryRef::Credit(CreditId::new(String::from("x")));
     assert_eq!(reference_code(&request), 0);
     assert_eq!(reference_code(&credit), 1);
     assert_ne!(request, credit);
@@ -629,10 +611,10 @@ fn token_prices(input: u64, cached: u64, output: u64) -> TokenPrices {
 fn official(id: &str, at: u64, amount: u64) -> OfficialPriceVersion {
     OfficialPriceVersion {
         id: OfficialPriceVersionId(String::from(id)),
-        platform: PlatformId(String::from("openai")),
-        model: ModelId(String::from("gpt-4o-mini")),
+        platform: PlatformId::new(String::from("openai")),
+        model: ModelId::new(String::from("gpt-4o-mini")),
         prices: token_prices(amount, amount, amount),
-        effective_at: UnixMillis(at),
+        effective_at: UnixMillis::new(at),
         origin: VersionOrigin(String::from("page")),
     }
 }
@@ -732,7 +714,7 @@ where
     Q: Fn(UnixMillis) -> Fut,
 {
     for step in steps {
-        ready(query(UnixMillis(step.0)), step.1.clone());
+        ready(query(UnixMillis::new(step.0)), step.1.clone());
     }
 }
 
@@ -784,7 +766,11 @@ fn price_versions_follow_effective_time() {
         clash,
     );
     ready(
-        store.official_at(&PlatformId(String::from("OpenAI")), &model, UnixMillis(250)),
+        store.official_at(
+            &PlatformId::new(String::from("OpenAI")),
+            &model,
+            UnixMillis::new(250),
+        ),
         missing(),
     );
     assert_eq!(price_code(PriceVersionRejection::NoEffectiveVersion), 0);
@@ -798,13 +784,13 @@ fn price_versions_follow_effective_time() {
 fn discount(id: &str, scope: DiscountScope, at: u64, numerator: u64) -> DiscountVersion {
     DiscountVersion {
         id: DiscountVersionId(String::from(id)),
-        channel: ChannelId(String::from("qiniu")),
+        channel: ChannelId::new(String::from("qiniu")),
         scope,
         ratio: DiscountRatio {
             numerator,
             denominator: 10,
         },
-        effective_at: UnixMillis(at),
+        effective_at: UnixMillis::new(at),
         origin: VersionOrigin(String::from("page")),
     }
 }
@@ -812,11 +798,11 @@ fn discount(id: &str, scope: DiscountScope, at: u64, numerator: u64) -> Discount
 fn selling(id: &str, at: u64, cost_input: u64, selling_input: u64) -> SellingPriceVersion {
     SellingPriceVersion {
         id: SellingPriceVersionId(String::from(id)),
-        channel: ChannelId(String::from("qiniu")),
-        model: ModelId(String::from("gpt-4o-mini")),
+        channel: ChannelId::new(String::from("qiniu")),
+        model: ModelId::new(String::from("gpt-4o-mini")),
         cost: token_prices(cost_input, 20, 40),
         selling: token_prices(selling_input, 21, 42),
-        effective_at: UnixMillis(at),
+        effective_at: UnixMillis::new(at),
         official: OfficialPriceVersionId(String::from("o1")),
         discount: DiscountVersionId(String::from("d1")),
     }
@@ -825,16 +811,16 @@ fn selling(id: &str, at: u64, cost_input: u64, selling_input: u64) -> SellingPri
 #[test]
 fn discount_and_selling_versions_follow_effective_time() {
     let store = Versions::default();
-    let scope = DiscountScope::Model(ModelId(String::from("gpt-4o-mini")));
+    let scope = DiscountScope::Model(ModelId::new(String::from("gpt-4o-mini")));
     let whole = discount("whole", DiscountScope::Channel, 50, 8);
     let channel = whole.channel.clone();
     ready(store.insert_discount(whole.clone()), Ok(()));
     ready(
-        store.discount_at(&channel, &DiscountScope::Channel, UnixMillis(50)),
+        store.discount_at(&channel, &DiscountScope::Channel, UnixMillis::new(50)),
         Ok(whole.clone()),
     );
     ready(
-        store.discount_at(&channel, &scope, UnixMillis(80)),
+        store.discount_at(&channel, &scope, UnixMillis::new(80)),
         missing(),
     );
     let early = discount("d1", scope.clone(), 100, 9);
@@ -850,11 +836,15 @@ fn discount_and_selling_versions_follow_effective_time() {
         clash,
     );
     ready(
-        store.discount_at(&channel, &DiscountScope::Channel, UnixMillis(250)),
+        store.discount_at(&channel, &DiscountScope::Channel, UnixMillis::new(250)),
         Ok(whole),
     );
     ready(
-        store.discount_at(&ChannelId(String::from("Qiniu")), &scope, UnixMillis(250)),
+        store.discount_at(
+            &ChannelId::new(String::from("Qiniu")),
+            &scope,
+            UnixMillis::new(250),
+        ),
         missing(),
     );
 
@@ -874,9 +864,9 @@ fn discount_and_selling_versions_follow_effective_time() {
     );
     ready(
         store.selling_at(
-            &ChannelId(String::from("other")),
+            &ChannelId::new(String::from("other")),
             &selling_model,
-            UnixMillis(250),
+            UnixMillis::new(250),
         ),
         missing(),
     );
@@ -884,13 +874,13 @@ fn discount_and_selling_versions_follow_effective_time() {
 
 fn basis(channel: &str, at: u64) -> PricingBasis {
     PricingBasis {
-        channel: ChannelId(String::from(channel)),
-        model: ModelId(String::from("gpt-4o-mini")),
+        channel: ChannelId::new(String::from(channel)),
+        model: ModelId::new(String::from("gpt-4o-mini")),
         price: SellingPriceVersionId(String::from("sp-1")),
         cost: token_prices(100, 20, 40),
         selling: token_prices(105, 21, 42),
         customer: CustomerType::Stable,
-        at: UnixMillis(at),
+        at: UnixMillis::new(at),
     }
 }
 
@@ -902,12 +892,12 @@ fn settle_basis_names_the_actual_channel_and_the_arrival_time() {
     assert_eq!(served.at, tried.at);
     assert_eq!(served.price, tried.price);
     let revenue = Entry {
-        reference: EntryRef::Request(RequestId(String::from("r"))),
+        reference: EntryRef::Request(RequestId::new(String::from("r"))),
         account: LedgerAccount::Revenue,
-        key: Some(KeyId(String::from("k"))),
+        key: Some(KeyId::new(String::from("k"))),
         direction: Direction::Credit,
         amount: usd(10),
-        at: UnixMillis(9),
+        at: UnixMillis::new(9),
         basis: Some(served.clone()),
     };
     let funding = Entry {

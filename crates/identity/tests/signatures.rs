@@ -30,8 +30,8 @@ impl ApiKeys for Stub {
         key: &str,
     ) -> impl Future<Output = Result<Option<Principal>, Self::Error>> + Send {
         let principal = (key == "k").then(|| Principal {
-            account: AccountId(String::from("a")),
-            key: KeyId(String::from("k")),
+            account: AccountId::new(String::from("a")),
+            key: KeyId::new(String::from("k")),
         });
         core::future::ready(Ok(principal))
     }
@@ -55,16 +55,16 @@ fn api_keys_are_async() {
     assert_eq!(
         poll_once(keys.authenticate("k")),
         Some(Ok(Some(Principal {
-            account: AccountId(String::from("a")),
-            key: KeyId(String::from("k")),
+            account: AccountId::new(String::from("a")),
+            key: KeyId::new(String::from("k")),
         })))
     );
     assert_eq!(
-        poll_once(keys.limit(&KeyId(String::from("x")))),
+        poll_once(keys.limit(&KeyId::new(String::from("x")))),
         Some(Ok(None))
     );
     assert_eq!(
-        poll_once(keys.limit(&KeyId(String::from("k")))),
+        poll_once(keys.limit(&KeyId::new(String::from("k")))),
         Some(Ok(Some(KeyLimit {
             spend: None,
             requests_per_minute: None,
@@ -102,9 +102,9 @@ fn rate_limiter_is_async() {
     let limiter = Counter {
         admitted: Cell::new(0),
     };
-    let key = KeyId(String::from("k"));
+    let key = KeyId::new(String::from("k"));
     let limit = RequestsPerMinute(2);
-    let now = UnixMillis(1);
+    let now = UnixMillis::new(1);
     assert_eq!(
         poll_once(limiter.admit(&key, limit, now)),
         Some(Ok(Admission::Allowed))
@@ -119,7 +119,7 @@ fn rate_limiter_is_async() {
     );
     assert_eq!(limiter.admitted.get(), 2);
     assert_eq!(
-        poll_once(limiter.admit(&KeyId(String::new()), limit, now)),
+        poll_once(limiter.admit(&KeyId::new(String::new()), limit, now)),
         Some(Err(()))
     );
     assert_eq!(limiter.admitted.get(), 2);
@@ -157,7 +157,7 @@ fn issued_for(id: u32) -> IssuedKey {
         format!("k{id}")
     };
     IssuedKey {
-        key: KeyId(id.to_string()),
+        key: KeyId::new(id.to_string()),
         plaintext: KeyPlaintext(plaintext),
         prefix: KeyPrefix(String::from("p")),
     }
@@ -165,17 +165,17 @@ fn issued_for(id: u32) -> IssuedKey {
 
 fn principal_for(id: u32) -> Principal {
     Principal {
-        account: AccountId(String::from("a")),
-        key: KeyId(id.to_string()),
+        account: AccountId::new(String::from("a")),
+        key: KeyId::new(id.to_string()),
     }
 }
 
 fn account() -> AccountId {
-    AccountId(String::from("a"))
+    AccountId::new(String::from("a"))
 }
 
 fn key_id() -> KeyId {
-    KeyId(String::from("1"))
+    KeyId::new(String::from("1"))
 }
 
 fn denial(reason: KeyLifecycleRejection) -> KeyLifecycleError<()> {
@@ -234,7 +234,7 @@ impl ApiKeys for Lifecycle {
                 let found = records.iter().find_map(|record| {
                     (record.plaintext == key && record.activity == Activity::Active).then(|| {
                         Principal {
-                            account: AccountId(String::from("a")),
+                            account: AccountId::new(String::from("a")),
                             key: record.key.clone(),
                         }
                     })
@@ -317,7 +317,7 @@ fn disable_then_authenticate_is_none() {
 
 #[test]
 fn unknown_account_cannot_issue() {
-    let missing = AccountId(String::from("x"));
+    let missing = AccountId::new(String::from("x"));
     assert!(
         take(lifecycle().issue(&missing)) == Err(denial(KeyLifecycleRejection::AccountUnavailable))
     );
@@ -326,7 +326,7 @@ fn unknown_account_cannot_issue() {
 #[test]
 fn missing_key_is_rejected() {
     let keys = lifecycle();
-    let missing = KeyId(String::from("x"));
+    let missing = KeyId::new(String::from("x"));
     assert_eq!(
         take(keys.revoke(&missing)),
         Err(denial(KeyLifecycleRejection::UnknownKey))
@@ -397,7 +397,7 @@ impl CustomerTypes for Settings {
 
 #[test]
 fn customer_type_is_per_account_and_defaults_to_stable() {
-    let read = |name: &str| poll_once(Settings.customer_type(&AccountId(String::from(name))));
+    let read = |name: &str| poll_once(Settings.customer_type(&AccountId::new(String::from(name))));
     assert_eq!(read("cheap"), Some(Ok(CustomerType::Cheapest)));
     assert_eq!(read("quality"), Some(Ok(CustomerType::Quality)));
     assert_eq!(read("unset"), Some(Ok(CustomerType::Stable)));
