@@ -13,11 +13,11 @@
 `kernel::events::ChannelAttemptFailed` 只表示一次已登记候选渠道的失败。Router 与 Runtime 重导出同一类型。运行时已有的 `ChannelFailed`、`ChannelFailure` 和 `Report::channel_failed` 保持原样。上报方可从详细事件 `detail` 借用两个标识，供路由侧同步观察。
 
 ```rust
-let observed: router::events::ChannelAttemptFailed<'_> = runtime::events::ChannelAttemptFailed {
-    request: &detail.request,
-    channel: &detail.channel,
-    at: detail.at,
-};
+let observed: router::events::ChannelAttemptFailed<'_> = runtime::events::ChannelAttemptFailed::new(
+    &detail.request,
+    &detail.channel,
+    detail.at,
+);
 ```
 
 同一请求可有多个候选渠道失败。请求号、渠道和 UTC 毫秒时间可用于关联，不能保证投递唯一。需要失败分类时读取原事件。借用的有效期受原标识限制，持久化由业务实现负责。
@@ -31,6 +31,14 @@ cargo test --offline --locked -p kernel --test dependency_direction
 ```
 
 以上用例在同一份 Next 源码内运行。锁定旧 Git 修订的业务仓库需统一更新依赖并显式构造公共事件，才会使用新增契约。契约测试不验证日志写入、跨进程投递或告警送达。
+
+## 0.11 迁移
+
+`kernel`、`billing`、`identity`、`supply` 的公开记录和枚举允许后续扩展。此变更不兼容原有的结构体字面量和枚举穷举写法。0.10 使用方继续锁定原提交。升级时统一更换契约版本，不能混用不同来源的同名类型。
+
+- 在定义库外用 `AccountId::new(value)` 和 `Money::new(currency, minor_units)` 构造值。参数顺序与字段声明一致，分组参数以方法文档为准。
+- 需要更新一项时，复制或克隆已有记录，再给目标字段赋值。结构体模式保留 `..`。
+- 匹配枚举时显式处理现有分支。遇到未知值应停止当前决策并保留原始证据。
 
 ## 业务仓库
 

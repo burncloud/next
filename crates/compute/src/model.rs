@@ -2,6 +2,7 @@ use kernel::model::{AccountId, Assignment, NodeId, Period, UnixMillis, WorkloadI
 
 /// 只有重新校验后才可恢复准入。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NodeState {
     /// 未核验。
     Checking,
@@ -17,6 +18,7 @@ pub enum NodeState {
 
 /// 新鲜且受信的设备检查。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Health {
     /// 未观测。
     Unknown,
@@ -28,6 +30,7 @@ pub enum Health {
 
 /// 对端身份与可信节点绑定。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NodeRegistration {
     /// 节点。
     pub node: NodeId,
@@ -41,8 +44,29 @@ pub struct NodeRegistration {
     pub expires: UnixMillis,
 }
 
+impl NodeRegistration {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        node: NodeId,
+        identity: String,
+        region: String,
+        revision: u64,
+        expires: UnixMillis,
+    ) -> Self {
+        Self {
+            node,
+            identity,
+            region,
+            revision,
+            expires,
+        }
+    }
+}
+
 /// 区分宿主和容器可用核数。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Cpu {
     /// 物理核。
     pub physical: Option<u32>,
@@ -54,8 +78,27 @@ pub struct Cpu {
     pub available_milli: u64,
 }
 
+impl Cpu {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        physical: Option<u32>,
+        logical: u32,
+        quota_milli: Option<u64>,
+        available_milli: u64,
+    ) -> Self {
+        Self {
+            physical,
+            logical,
+            quota_milli,
+            available_milli,
+        }
+    }
+}
+
 /// 主机字节数。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Memory {
     /// 宿主内存。
     pub total: u64,
@@ -65,8 +108,21 @@ pub struct Memory {
     pub container_limit: Option<u64>,
 }
 
+impl Memory {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(total: u64, available: u64, container_limit: Option<u64>) -> Self {
+        Self {
+            total,
+            available,
+            container_limit,
+        }
+    }
+}
+
 /// 独立挂载卷。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Volume {
     /// 卷标识。
     pub id: String,
@@ -78,8 +134,22 @@ pub struct Volume {
     pub writable: bool,
 }
 
+impl Volume {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(id: String, free_bytes: u64, reserved_bytes: u64, writable: bool) -> Self {
+        Self {
+            id,
+            free_bytes,
+            reserved_bytes,
+            writable,
+        }
+    }
+}
+
 /// 每卡独立采样。缺失不代表空闲。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Gpu {
     /// 稳定设备号。
     pub id: String,
@@ -105,8 +175,41 @@ pub struct Gpu {
     pub health: Health,
 }
 
+impl Gpu {
+    /// 按参数原值构造记录。
+    /// `device` 依次为 `id`、`architecture`、`driver`。
+    /// `memory` 依次为 `total_bytes`、`available_bytes`。
+    /// `telemetry` 依次为 `utilization_bps`、`temperature_mc`、`power_mw`、`limit_mw`。
+    #[must_use]
+    pub fn new(
+        device: (String, String, String),
+        memory: (u64, u64),
+        window: Period,
+        telemetry: (Option<u16>, Option<i32>, Option<u64>, Option<u64>),
+        health: Health,
+    ) -> Self {
+        let (id, architecture, driver) = device;
+        let (total_bytes, available_bytes) = memory;
+        let (utilization_bps, temperature_mc, power_mw, limit_mw) = telemetry;
+        Self {
+            id,
+            architecture,
+            driver,
+            total_bytes,
+            available_bytes,
+            window,
+            utilization_bps,
+            temperature_mc,
+            power_mw,
+            limit_mw,
+            health,
+        }
+    }
+}
+
 /// 节点资源快照，过期不能用于分配。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Inventory {
     /// 采样节点。
     pub node: NodeId,
@@ -124,8 +227,33 @@ pub struct Inventory {
     pub gpus: Option<Vec<Gpu>>,
 }
 
+impl Inventory {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        node: NodeId,
+        at: UnixMillis,
+        revision: u64,
+        cpu: Cpu,
+        memory: Memory,
+        volumes: Vec<Volume>,
+        gpus: Option<Vec<Gpu>>,
+    ) -> Self {
+        Self {
+            node,
+            at,
+            revision,
+            cpu,
+            memory,
+            volumes,
+            gpus,
+        }
+    }
+}
+
 /// 预留前需逐项满足，设备数量允许为零。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Demand {
     /// 隔离账户。
     pub account: AccountId,
@@ -147,8 +275,37 @@ pub struct Demand {
     pub storage_bytes: u64,
 }
 
+impl Demand {
+    /// 按参数原值构造记录。
+    /// `workload_identity` 依次为 `account`、`workload`、`region`、`engine`。
+    /// `accelerators` 依次为 `devices`、`per_device_bytes`。
+    /// `host` 依次为 `cpu_milli`、`memory_bytes`、`storage_bytes`。
+    #[must_use]
+    pub fn new(
+        workload_identity: (AccountId, WorkloadId, String, String),
+        accelerators: (u32, u64),
+        host: (u64, u64, u64),
+    ) -> Self {
+        let (account, workload, region, engine) = workload_identity;
+        let (devices, per_device_bytes) = accelerators;
+        let (cpu_milli, memory_bytes, storage_bytes) = host;
+        Self {
+            account,
+            workload,
+            region,
+            engine,
+            devices,
+            per_device_bytes,
+            cpu_milli,
+            memory_bytes,
+            storage_bytes,
+        }
+    }
+}
+
 /// 同一工作负载只能有一个有效持有者。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Allocation {
     /// 持有者。
     pub owner: Assignment,
@@ -160,4 +317,24 @@ pub struct Allocation {
     pub demand: Demand,
     /// 失效时刻。
     pub expiry: UnixMillis,
+}
+
+impl Allocation {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        owner: Assignment,
+        devices: Vec<String>,
+        volume: String,
+        demand: Demand,
+        expiry: UnixMillis,
+    ) -> Self {
+        Self {
+            owner,
+            devices,
+            volume,
+            demand,
+            expiry,
+        }
+    }
 }

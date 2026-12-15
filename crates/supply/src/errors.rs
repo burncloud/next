@@ -1,5 +1,6 @@
 /// 目录查找被业务拒绝的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CatalogRejection {
     /// 目录中没有对应模型的已上架路由。
     UnknownModel,
@@ -7,6 +8,7 @@ pub enum CatalogRejection {
 
 /// 目录查找失败：业务拒绝或底层存储错误。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CatalogError<E> {
     /// 业务拒绝。
     Rejected(CatalogRejection),
@@ -16,6 +18,7 @@ pub enum CatalogError<E> {
 
 /// 拒绝结果不代表副作用已提交。状态不明时先按原标识核实，不能换号重放。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SupplyError {
     /// 无有效归属。
     MissingParent,
