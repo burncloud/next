@@ -27,11 +27,11 @@ impl Catalog for Exact {
         model: &ModelId,
     ) -> impl Future<Output = Result<ModelRoute, CatalogError<Self::Error>>> + Send {
         let route = if model.0 == "gpt-4o-mini" {
-            Ok(ModelRoute {
-                model: model.clone(),
-                channel: ChannelId(String::from("ch-openai")),
-                upstream_model: model.clone(),
-            })
+            Ok(ModelRoute::new(
+                model.clone(),
+                ChannelId::new(String::from("ch-openai")),
+                model.clone(),
+            ))
         } else {
             Err(CatalogError::Rejected(CatalogRejection::UnknownModel))
         };
@@ -42,24 +42,25 @@ impl Catalog for Exact {
 fn rejection_code(reason: CatalogRejection) -> u8 {
     match reason {
         CatalogRejection::UnknownModel => 0,
+        _ => panic!("unrecognized contract variant"),
     }
 }
 
 #[test]
 fn lookup_returns_the_channel_for_an_exact_model() {
     let catalog = Exact;
-    let model = ModelId(String::from("gpt-4o-mini"));
+    let model = ModelId::new(String::from("gpt-4o-mini"));
     assert_eq!(
         poll_once(catalog.lookup(&model)),
-        Some(Ok(ModelRoute {
-            model: model.clone(),
-            channel: ChannelId(String::from("ch-openai")),
-            upstream_model: model.clone(),
-        }))
+        Some(Ok(ModelRoute::new(
+            model.clone(),
+            ChannelId::new(String::from("ch-openai")),
+            model.clone()
+        )))
     );
     assert_ne!(
-        ChannelId(String::from("ch-openai")),
-        ChannelId(String::from("ch-other"))
+        ChannelId::new(String::from("ch-openai")),
+        ChannelId::new(String::from("ch-other"))
     );
     assert_eq!(rejection_code(CatalogRejection::UnknownModel), 0);
     assert!(matches!(
@@ -72,10 +73,10 @@ fn lookup_returns_the_channel_for_an_exact_model() {
 fn lookup_rejects_unknown_prefix_and_case() {
     let catalog = Exact;
     let unknown = [
-        ModelId(String::from("gpt-4o")),
-        ModelId(String::from("gpt-4o-mini-2024")),
-        ModelId(String::from("GPT-4o-mini")),
-        ModelId(String::new()),
+        ModelId::new(String::from("gpt-4o")),
+        ModelId::new(String::from("gpt-4o-mini-2024")),
+        ModelId::new(String::from("GPT-4o-mini")),
+        ModelId::new(String::new()),
     ];
     for model in &unknown {
         assert_eq!(
@@ -84,22 +85,22 @@ fn lookup_rejects_unknown_prefix_and_case() {
         );
     }
     assert_ne!(
-        ModelId(String::from("gpt-4o-mini")),
-        ModelId(String::from("GPT-4o-mini"))
+        ModelId::new(String::from("gpt-4o-mini")),
+        ModelId::new(String::from("GPT-4o-mini"))
     );
 }
 
 #[test]
 fn channel_id_is_the_kernel_id_and_matches_exactly() {
-    let openai = ChannelId(String::from("ch-openai"));
-    let same = kernel::model::ChannelId(String::from("ch-openai"));
+    let openai = ChannelId::new(String::from("ch-openai"));
+    let same = kernel::model::ChannelId::new(String::from("ch-openai"));
     assert_eq!(
         core::any::TypeId::of::<ChannelId>(),
         core::any::TypeId::of::<kernel::model::ChannelId>()
     );
     assert_eq!(openai, same);
-    assert_ne!(openai, ChannelId(String::from("CH-openai")));
-    assert_ne!(openai, ChannelId(String::from("ch-other")));
+    assert_ne!(openai, ChannelId::new(String::from("CH-openai")));
+    assert_ne!(openai, ChannelId::new(String::from("ch-other")));
 }
 
 impl Listings for Exact {
@@ -112,10 +113,12 @@ impl Listings for Exact {
         let routes = if model.0 == "gpt-4o-mini" {
             Ok(["ch-openai", "ch-azure"]
                 .into_iter()
-                .map(|channel| ModelRoute {
-                    model: model.clone(),
-                    channel: ChannelId(String::from(channel)),
-                    upstream_model: ModelId(format!("{channel}/{}", model.0)),
+                .map(|channel| {
+                    ModelRoute::new(
+                        model.clone(),
+                        ChannelId::new(String::from(channel)),
+                        ModelId::new(format!("{channel}/{}", model.0)),
+                    )
                 })
                 .collect())
         } else {
@@ -128,7 +131,7 @@ impl Listings for Exact {
 #[test]
 fn channels_lists_every_listed_channel_for_an_exact_model() {
     let catalog = Exact;
-    let model = ModelId(String::from("gpt-4o-mini"));
+    let model = ModelId::new(String::from("gpt-4o-mini"));
     let routes = poll_once(catalog.channels(&model));
     assert!(matches!(
         routes,
@@ -137,7 +140,7 @@ fn channels_lists_every_listed_channel_for_an_exact_model() {
                 && listed.iter().all(|route| route.model == model && route.upstream_model != model)
     ));
     assert_eq!(
-        poll_once(catalog.channels(&ModelId(String::from("GPT-4o-mini")))),
+        poll_once(catalog.channels(&ModelId::new(String::from("GPT-4o-mini")))),
         Some(Err(CatalogError::Rejected(CatalogRejection::UnknownModel)))
     );
 }

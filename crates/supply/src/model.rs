@@ -4,6 +4,7 @@ pub use kernel::model::ChannelId;
 
 /// 一个模型对应一个渠道。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ModelRoute {
     /// 与查询用的 `ModelId` 逐字相同，是官网模型名，用于对外展示、取价和账单。
     pub model: ModelId,
@@ -13,10 +14,23 @@ pub struct ModelRoute {
     pub upstream_model: ModelId,
 }
 
+impl ModelRoute {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(model: ModelId, channel: ChannelId, upstream_model: ModelId) -> Self {
+        Self {
+            model,
+            channel,
+            upstream_model,
+        }
+    }
+}
+
 use kernel::model::{AccountId, PlatformId, RequestId, UnixMillis};
 
 /// 供应主体的版本化记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Supplier {
     /// 供应商标识。
     pub id: String,
@@ -26,8 +40,21 @@ pub struct Supplier {
     pub revision: u64,
 }
 
+impl Supplier {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(id: String, enabled: bool, revision: u64) -> Self {
+        Self {
+            id,
+            enabled,
+            revision,
+        }
+    }
+}
+
 /// 平台的唯一归属。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Platform {
     /// 平台。
     pub id: PlatformId,
@@ -39,8 +66,22 @@ pub struct Platform {
     pub revision: u64,
 }
 
+impl Platform {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(id: PlatformId, supplier: String, enabled: bool, revision: u64) -> Self {
+        Self {
+            id,
+            supplier,
+            enabled,
+            revision,
+        }
+    }
+}
+
 /// 渠道配置仅接受受管凭据引用。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RouteConfig {
     /// 渠道。
     pub channel: ChannelId,
@@ -54,8 +95,29 @@ pub struct RouteConfig {
     pub revision: u64,
 }
 
+impl RouteConfig {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(
+        channel: ChannelId,
+        platform: PlatformId,
+        credential_ref: String,
+        enabled: bool,
+        revision: u64,
+    ) -> Self {
+        Self {
+            channel,
+            platform,
+            credential_ref,
+            enabled,
+            revision,
+        }
+    }
+}
+
 /// 区分渠道开关、健康和配额。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Availability {
     /// 仅登记。
     Registered,
@@ -71,6 +133,7 @@ pub enum Availability {
 
 /// 单一渠道的完整供应清单，旧版本不能覆盖新快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Snapshot {
     /// 来源渠道。
     pub channel: ChannelId,
@@ -84,8 +147,29 @@ pub struct Snapshot {
     pub complete: bool,
 }
 
+impl Snapshot {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(
+        channel: ChannelId,
+        revision: u64,
+        source: String,
+        routes: Vec<ModelRoute>,
+        complete: bool,
+    ) -> Self {
+        Self {
+            channel,
+            revision,
+            source,
+            routes,
+            complete,
+        }
+    }
+}
+
 /// 本次原子发布的变更。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CatalogChange {
     /// 新增或更新。
     pub added: Vec<ModelRoute>,
@@ -95,8 +179,21 @@ pub struct CatalogChange {
     pub revision: u64,
 }
 
+impl CatalogChange {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(added: Vec<ModelRoute>, removed: Vec<ModelRoute>, revision: u64) -> Self {
+        Self {
+            added,
+            removed,
+            revision,
+        }
+    }
+}
+
 /// 当前物理容量与承诺限额分别记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Capacity {
     /// 渠道。
     pub channel: ChannelId,
@@ -112,8 +209,31 @@ pub struct Capacity {
     pub at: UnixMillis,
 }
 
+impl Capacity {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(
+        channel: ChannelId,
+        physical: Option<u64>,
+        contracted: Option<u64>,
+        remaining: Option<u64>,
+        reserved: u64,
+        at: UnixMillis,
+    ) -> Self {
+        Self {
+            channel,
+            physical,
+            contracted,
+            remaining,
+            reserved,
+            at,
+        }
+    }
+}
+
 /// 预留与实际尝试唯一关联。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Reservation {
     /// 账户。
     pub account: AccountId,
@@ -127,8 +247,29 @@ pub struct Reservation {
     pub expires: UnixMillis,
 }
 
+impl Reservation {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(
+        account: AccountId,
+        request: RequestId,
+        channel: ChannelId,
+        attempt: String,
+        expires: UnixMillis,
+    ) -> Self {
+        Self {
+            account,
+            request,
+            channel,
+            attempt,
+            expires,
+        }
+    }
+}
+
 /// 释放槽位与消费调用额度分离。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CapacityResult {
     /// 可核实未发送。
     Unused,

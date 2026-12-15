@@ -2,6 +2,7 @@ use kernel::model::{AccountId, ArtifactDigest, Assignment, NodeId, UnixMillis};
 
 /// 由注册表验证的候选地址。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Address {
     /// IPv4。
     V4([u8; 4]),
@@ -11,6 +12,7 @@ pub enum Address {
 
 /// 单个租户的短期节点声明。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Peer {
     /// 节点。
     pub node: NodeId,
@@ -28,8 +30,33 @@ pub struct Peer {
     pub expires: UnixMillis,
 }
 
+impl Peer {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        node: NodeId,
+        account: AccountId,
+        region: String,
+        addresses: Vec<Endpoint>,
+        identity_ref: String,
+        sequence: u64,
+        expires: UnixMillis,
+    ) -> Self {
+        Self {
+            node,
+            account,
+            region,
+            addresses,
+            identity_ref,
+            sequence,
+            expires,
+        }
+    }
+}
+
 /// 必须在两端校验租户身份和区域策略。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Link {
     /// 起点。
     pub from: Peer,
@@ -41,8 +68,22 @@ pub struct Link {
     pub deadline: UnixMillis,
 }
 
+impl Link {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(from: Peer, to: Peer, policy: String, deadline: UnixMillis) -> Self {
+        Self {
+            from,
+            to,
+            policy,
+            deadline,
+        }
+    }
+}
+
 /// 转发也必须端到端加密。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Path {
     /// 直连。
     Direct(Endpoint),
@@ -54,6 +95,7 @@ pub enum Path {
 
 /// 禁止通过未认证链路发送工作负载。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Session {
     /// 绑定端点。
     pub link: Link,
@@ -67,8 +109,29 @@ pub struct Session {
     pub expires: UnixMillis,
 }
 
+impl Session {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        link: Link,
+        path: Path,
+        key_epoch: u64,
+        reason: String,
+        expires: UnixMillis,
+    ) -> Self {
+        Self {
+            link,
+            path,
+            key_epoch,
+            reason,
+            expires,
+        }
+    }
+}
+
 /// 只用于测量方向一致且未失效的已认证链路。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LinkSample {
     /// 观测截止。
     pub at: UnixMillis,
@@ -84,8 +147,31 @@ pub struct LinkSample {
     pub download_bytes_s: u128,
 }
 
+impl LinkSample {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        at: UnixMillis,
+        count: u64,
+        p50_us: u64,
+        p95_us: u64,
+        upload_bytes_s: u128,
+        download_bytes_s: u128,
+    ) -> Self {
+        Self {
+            at,
+            count,
+            p50_us,
+            p95_us,
+            upload_bytes_s,
+            download_bytes_s,
+        }
+    }
+}
+
 /// 失联不代表失败。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TaskState {
     /// 有效执行者。
     Running(Assignment),
@@ -99,6 +185,7 @@ pub enum TaskState {
 
 /// 暂缓功能，仅提供技术边界，不授权开通互联。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Affinity {
     /// 未获准。
     Disabled,
@@ -108,6 +195,7 @@ pub enum Affinity {
 
 /// 传输方式与地址端口共同决定候选端点。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Transport {
     /// 受保护的 TCP 连接。
     Tcp,
@@ -117,6 +205,7 @@ pub enum Transport {
 
 /// 不允许只凭公网 IP 认定节点身份或复用映射。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Endpoint {
     /// 可达地址。
     pub address: Address,
@@ -124,4 +213,16 @@ pub struct Endpoint {
     pub port: core::num::NonZeroU16,
     /// 已批准协议。
     pub transport: Transport,
+}
+
+impl Endpoint {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(address: Address, port: core::num::NonZeroU16, transport: Transport) -> Self {
+        Self {
+            address,
+            port,
+            transport,
+        }
+    }
 }

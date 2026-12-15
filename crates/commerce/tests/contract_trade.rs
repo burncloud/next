@@ -118,17 +118,8 @@ pub fn bind_payment<P: CommercialGate>(
 
 #[test]
 fn unpriced_margin_is_not_zero_profit() {
-    let zero = Money {
-        currency: Currency::Usd,
-        minor_units: 0,
-    };
-    let report = Margin {
-        sales: zero,
-        estimate: zero,
-        actual: None,
-        profit: None,
-        pending: 1,
-    };
+    let zero = Money::new(Currency::Usd, 0);
+    let report = Margin::new(zero, zero, None, None, 1);
     assert_ne!(report.actual, Some(zero));
     assert!(report.profit.is_none());
     assert_ne!(
@@ -139,24 +130,16 @@ fn unpriced_margin_is_not_zero_profit() {
 
 #[test]
 fn supplier_line_keys_include_invoice_and_route() {
-    let key = InvoiceKey {
-        supplier: "s".into(),
-        channel: ChannelId("a".into()),
-        invoice: "2026-A".into(),
-        line: "1".into(),
-    };
-    assert_ne!(
-        key,
-        InvoiceKey {
-            invoice: "2026-B".into(),
-            ..key.clone()
-        }
+    let key = InvoiceKey::new(
+        "s".into(),
+        ChannelId::new("a".into()),
+        "2026-A".into(),
+        "1".into(),
     );
-    assert_ne!(
-        key,
-        InvoiceKey {
-            channel: ChannelId("b".into()),
-            ..key.clone()
-        }
-    );
+    let mut other = key.clone();
+    other.invoice = "2026-B".into();
+    assert_ne!(key, other);
+    let mut other = key.clone();
+    other.channel = ChannelId::new("b".into());
+    assert_ne!(key, other);
 }
