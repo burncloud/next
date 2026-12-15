@@ -80,11 +80,11 @@ pub fn bind_recover<P: Execution>(port: &P, owner: Assignment, proof: String) {
 #[test]
 fn address_families_and_lease_loss_remain_explicit() {
     assert_ne!(Address::V4([0; 4]), Address::V6([0; 16]));
-    let owner = Assignment {
-        account: AccountId("a".into()),
-        workload: WorkloadId("w".into()),
-        node: NodeId("n".into()),
-        epoch: LeaseEpoch(1),
-    };
+    let owner = Assignment::new(
+        AccountId::new("a".into()),
+        WorkloadId::new("w".into()),
+        NodeId::new("n".into()),
+        LeaseEpoch::new(1),
+    );
     assert_ne!(TaskState::Unknown(owner), TaskState::NotExecuted);
 }

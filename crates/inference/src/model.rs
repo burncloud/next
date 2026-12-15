@@ -2,6 +2,7 @@ use kernel::model::{ArtifactDigest, Assignment, ModelId, UnixMillis};
 
 /// 可部署制品的不可变标识。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Artifact {
     /// 官网模型。
     pub model: ModelId,
@@ -15,8 +16,29 @@ pub struct Artifact {
     pub shards: Vec<ArtifactDigest>,
 }
 
+impl Artifact {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        model: ModelId,
+        source: String,
+        version: String,
+        digest: ArtifactDigest,
+        shards: Vec<ArtifactDigest>,
+    ) -> Self {
+        Self {
+            model,
+            source,
+            version,
+            digest,
+            shards,
+        }
+    }
+}
+
 /// 只允许续同一对象版本。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Checkpoint {
     /// 原制品。
     pub artifact: Artifact,
@@ -30,8 +52,29 @@ pub struct Checkpoint {
     pub prefix: ArtifactDigest,
 }
 
+impl Checkpoint {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        artifact: Artifact,
+        part: u32,
+        source_version: String,
+        verified_bytes: u64,
+        prefix: ArtifactDigest,
+    ) -> Self {
+        Self {
+            artifact,
+            part,
+            source_version,
+            verified_bytes,
+            prefix,
+        }
+    }
+}
+
 /// 所需引擎能力。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EngineProfile {
     /// 精确引擎及版本。
     pub engine: String,
@@ -45,8 +88,29 @@ pub struct EngineProfile {
     pub protocol: String,
 }
 
+impl EngineProfile {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        engine: String,
+        architecture: String,
+        driver: String,
+        precision: String,
+        protocol: String,
+    ) -> Self {
+        Self {
+            engine,
+            architecture,
+            driver,
+            precision,
+            protocol,
+        }
+    }
+}
+
 /// 按固定上下文和并发估算的字节数。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Budget {
     /// 权重。
     pub weights: u64,
@@ -58,8 +122,22 @@ pub struct Budget {
     pub reserve: u64,
 }
 
+impl Budget {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(weights: u64, cache: u64, workspace: u64, reserve: u64) -> Self {
+        Self {
+            weights,
+            cache,
+            workspace,
+            reserve,
+        }
+    }
+}
+
 /// 原分配与原制品必须始终相符。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Deployment {
     /// 持有者。
     pub owner: Assignment,
@@ -71,8 +149,27 @@ pub struct Deployment {
     pub generation: u64,
 }
 
+impl Deployment {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        owner: Assignment,
+        artifact: Artifact,
+        engine: EngineProfile,
+        generation: u64,
+    ) -> Self {
+        Self {
+            owner,
+            artifact,
+            engine,
+            generation,
+        }
+    }
+}
+
 /// 重启观察的实际阶段。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Phase {
     /// 已分配。
     Reserved,
@@ -94,6 +191,7 @@ pub enum Phase {
 
 /// 健康探测证据。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Probe {
     /// 实际运行版本。
     pub deployment: Deployment,
@@ -105,8 +203,22 @@ pub struct Probe {
     pub at: UnixMillis,
 }
 
+impl Probe {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(deployment: Deployment, alive: bool, inference_ready: bool, at: UnixMillis) -> Self {
+        Self {
+            deployment,
+            alive,
+            inference_ready,
+            at,
+        }
+    }
+}
+
 /// 不能绕过租户核验。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CacheAction {
     /// 获得引用。
     Acquire,

@@ -78,29 +78,18 @@ fn delivery_does_not_close_an_incident() {
 
 #[test]
 fn unknown_observations_are_distinct_from_zero() {
-    let snapshot = Performance {
-        service: "router".into(),
-        window: Period {
-            start: UnixMillis(1),
-            end: UnixMillis(1001),
-        },
-        elapsed_ms: 1000,
-        concurrency: 0,
-        requests: 0,
-        successes: 0,
-        errors: 0,
-        latency_p95_ms: None,
-        ttft_p50_ms: None,
-        output_milli_tokens_per_second: None,
-        cpu_ms: None,
-        rss_peak_bytes: None,
-        database_connections_peak: Some(0),
-        discrepancies: None,
-        active: 0,
-        pending: Some(2),
-        pending_settlement: None,
-        retained_until: UnixMillis(2000),
-    };
+    let snapshot = Performance::new(
+        (
+            "router".into(),
+            Period::new(UnixMillis::new(1), UnixMillis::new(1001)),
+            1000,
+        ),
+        (0, 0, 0, 0),
+        (None, None, None),
+        (None, None, Some(0)),
+        (None, 0, Some(2), None),
+        UnixMillis::new(2000),
+    );
     assert_eq!(snapshot.pending, Some(2));
     assert_ne!(snapshot.pending_settlement, Some(0));
     assert_ne!(snapshot.pending_settlement, snapshot.pending);

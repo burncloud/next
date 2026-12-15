@@ -49,22 +49,13 @@ pub fn bind_release<P: Placement>(port: &P, owner: Assignment, stop_proof: Strin
 
 #[test]
 fn missing_device_samples_are_not_zero() {
-    let card = Gpu {
-        id: "g".into(),
-        architecture: "arch".into(),
-        driver: "d".into(),
-        total_bytes: 1,
-        available_bytes: 0,
-        window: Period {
-            start: UnixMillis(0),
-            end: UnixMillis(1),
-        },
-        utilization_bps: None,
-        temperature_mc: None,
-        power_mw: None,
-        limit_mw: None,
-        health: Health::Unknown,
-    };
+    let card = Gpu::new(
+        ("g".into(), "arch".into(), "d".into()),
+        (1, 0),
+        Period::new(UnixMillis::new(0), UnixMillis::new(1)),
+        (None, None, None, None),
+        Health::Unknown,
+    );
     assert_ne!(card.utilization_bps, Some(0));
     assert_ne!(card.health, Health::Ready);
 }
