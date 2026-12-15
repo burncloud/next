@@ -1,6 +1,9 @@
 use billing::model::HoldId;
 use kernel::model::{AccountId, ChannelId, KeyId, Money, RequestId, UnixMillis};
 
+/// 对已登记候选渠道的失败通知。只需关联信息的观察方可借用 [`ChannelFailed`] 的字段。
+pub use kernel::events::ChannelAttemptFailed;
+
 /// 上游正常结束但无法读出用量时的告警事件。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UsageUnreadable {

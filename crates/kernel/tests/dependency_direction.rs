@@ -44,6 +44,9 @@ for pkg in meta["packages"]:
     for dep in pkg["dependencies"]:
         path = dep.get("path")
         target = by_dir.get(path) if path else None
+        if not target or dep.get("source") is not None:
+            sys.stderr.write("outside contract workspace: "+dep["name"])
+            raise SystemExit(2)
         if target:
             sys.stdout.write("edge\t%s\t%s\n" % (pkg["name"], target))
 "#;
@@ -361,4 +364,19 @@ fn unknown_crate_fails() {
             name: "extra".to_owned(),
         }]
     );
+}
+
+#[test]
+fn conditional_or_development_external_packages_fail_even_if_unused() {
+    for section in [
+        "dev-dependencies",
+        "target.'cfg(windows)'.dependencies",
+        "build-dependencies",
+    ] {
+        let scratch = pair(&format!("[{section}]\nexternal = \"1\"\n"));
+        let failures = faults_in(&scratch.dir);
+        assert!(
+            matches!(failures.as_slice(),[Fault::Parse { detail,.. }] if detail.contains("outside contract workspace: external"))
+        );
+    }
 }
