@@ -84,3 +84,137 @@ pub struct StoredKey {
     /// 展示用前缀。
     pub prefix: KeyPrefix,
 }
+
+use kernel::model::UnixMillis;
+
+/// 仅由受信入口生成。不得记录口令或复用验证凭据。
+pub struct Registration {
+    /// 规范化登录名。
+    pub login: String,
+    /// 一次性验证材料。
+    pub proof: Vec<u8>,
+    /// 原开户幂等号。
+    pub operation: String,
+}
+
+/// 登录输入。验证材料不得进入诊断输出。
+pub struct Authentication {
+    /// 规范化标识。
+    pub login: String,
+    /// 凭证适配层输入。
+    pub proof: Vec<u8>,
+    /// 指定入口。
+    pub audience: Audience,
+}
+
+/// 每个会话只供一个入口。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Audience {
+    /// 客户。
+    Customer,
+    /// 运营。
+    Operator,
+    /// 特权管理。
+    Admin,
+}
+
+/// 仅登录响应交付一次，服务端按不可逆摘要验证。
+pub struct SessionSecret {
+    /// 随机令牌。
+    pub opaque: Vec<u8>,
+}
+
+/// 可信入口核实来源和防伪绑定，拒绝跨入口重放。
+pub struct SessionCheck {
+    /// 当前凭据。
+    pub session: SessionSecret,
+    /// 接收端。
+    pub audience: Audience,
+    /// 规范化来源。
+    pub origin: String,
+    /// 浏览器变更操作的防伪凭据。
+    pub csrf: Option<Vec<u8>>,
+}
+
+/// 账户状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountState {
+    /// 等待钱包完成。
+    Provisioning,
+    /// 可用。
+    Active,
+    /// 禁止旧会话及密钥访问。
+    Disabled,
+}
+
+/// 由认证服务解析，不能从请求体授予权限。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Membership {
+    /// 用户标识。
+    pub user: String,
+    /// 唯一租户账户。
+    pub account: AccountId,
+    /// 会话入口。
+    pub audience: Audience,
+    /// 到达时刻立即失效。
+    pub expires: UnixMillis,
+    /// 权限版本。
+    pub revision: u64,
+}
+
+/// 操作授权范围。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Capability {
+    /// 查看。
+    View,
+    /// 密钥。
+    Keys,
+    /// 客户状态。
+    Customers,
+    /// 渠道与模型。
+    Routing,
+    /// 价格。
+    Prices,
+    /// 资金。
+    Funds,
+    /// 补结。
+    Reconcile,
+    /// 修改本账户的路由偏好。
+    Preference,
+    /// 更改授权。
+    Roles,
+    /// 审计。
+    Audit,
+}
+
+/// 不可跨账户或跨操作复用，执行时重查授权版本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authorization {
+    /// 受信端签发的授权记录号。使用时回查原会话、入口、有效期、授权版本、目标及动作，禁止根据传入字段直接授权。
+    pub grant_id: String,
+    /// 当前有效主体。
+    pub subject: Membership,
+    /// 目标账户。
+    pub target: AccountId,
+    /// 本次授权。
+    pub action: Capability,
+    /// 不含凭据的关联编号。
+    pub audit_id: String,
+}
+
+/// 登录或授权事件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRecord {
+    /// 未认证时可缺失。
+    pub operator: Option<String>,
+    /// 目标账户。
+    pub target: Option<AccountId>,
+    /// 操作名称。
+    pub action: String,
+    /// 决策结果。
+    pub allowed: bool,
+    /// 实际发生时间。
+    pub at: UnixMillis,
+    /// 追踪号。
+    pub audit_id: String,
+}
