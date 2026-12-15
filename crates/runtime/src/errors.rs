@@ -35,3 +35,37 @@ pub enum ReconcileError<E> {
     /// 透传钱包层 `settle` 或 `release` 返回的错误。
     Wallet(WalletError<E>),
 }
+
+/// 拒绝结果不代表副作用已提交。状态不明时先按原标识核实，不能换号重放。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LifecycleError {
+    /// 已停准入。
+    Closed,
+    /// 旧租约。
+    LeaseLost,
+    /// 依据、金额或方向冲突。
+    Conflict,
+    /// 无可信来源。
+    MissingProof,
+    /// 超过时限。
+    Deadline,
+    /// 无法完成存储。
+    Unavailable,
+    /// 未可靠送达。
+    NotDelivered,
+}
+
+/// 无法核实完整安装状态时一律拒绝进入就绪。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InstallError {
+    /// 目标清单为空、重复、遗漏受管模块或版本顺序错误。
+    InvalidManifest,
+    /// 已有版本未知、摘要变化、迁移历史不连续或目标要求降级。
+    Drift,
+    /// 另一个迁移持有者仍在工作。
+    Busy,
+    /// 无法查证实际提交位置，须读回后再判断。
+    UnknownCommit,
+    /// 存储不可用或执行失败。
+    Unavailable,
+}

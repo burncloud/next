@@ -19,7 +19,9 @@ pub trait Gateway {
     /// 返回给客户端的响应体字节流类型。
     type Body: ByteStream;
 
-    /// 按顺序执行：认证、限流、确定 `RequestId`、读请求时刻 `at`、读账户的 `CustomerType`、列出官网模型已上架的渠道并对每个渠道按同一个 `at` 取快照、由 `ChannelRanker` 排序、估算冻结额并冻结、按顺序对每个渠道先 `Adapter::rewrite_model`（改成该渠道 `ModelRoute::upstream_model`）再调用上游、边读边转发、结算。有 `idempotency_key` 时按账号用它，否则 `RequestIds::next_id` 生成，且每次都不能与之前重复。没有 `RequestsPerMinute` 时不限流。冻结额是各候选渠道快照对 `limit` 计价的最大值，结算用实际渠道自己的那份快照，并把 `PricingBasis` 交给 `Wallet::settle`。取不到价的渠道（没有价格、价格为 0，或快照含零价、非 `USD`、单价超过 `i64::MAX` 等不可入账坏行）不参与，并发 `Fault`；一个渠道都不剩时拒绝，不冻结。`Wallet::hold` 成功时返回这一笔冻结的 `HoldId`。之后的 `settle` 和 `release` 必须带上它。`hold` 失败时没有 `HoldId`，不得调用 `release`。
+    /// 按顺序执行：认证、限流、确定 `RequestId`、读请求时刻 `at`、读账户的 `CustomerType`、列出官网模型已上架的渠道并对每个渠道按同一个 `at` 取快照、由 `ChannelRanker` 排序、估算冻结额并冻结、按顺序对每个渠道先 `Adapter::rewrite_model`（改成该渠道 `ModelRoute::upstream_model`）再调用上游、边读边转发、结算。有 `idempotency_key` 时按账号用它，否则 `RequestIds::next_id` 生成，且每次都不能与之前重复。没有 `RequestsPerMinute` 时不限流。冻结额是各候选渠道快照对 `limit` 计价的最大值，结算用实际渠道自己的那份快照，并把 `PricingBasis` 交给 `Wallet::settle`。取不到价的渠道（价格缺失、普通输入或输出售价为 0、缓存售价高于普通输入售价、非 `USD`、单价超过 `i64::MAX` 等不可入账坏行）不参与，并发 `Fault`；一个渠道都不剩时拒绝，不冻结。`Wallet::hold` 成功时返回这一笔冻结的 `HoldId`。之后的 `settle` 和 `release` 必须带上它。`hold` 失败时没有 `HoldId`，不得调用 `release`。
+    ///
+    /// 缓存售价为 0 表示未单列缓存价，按普通输入价计算，原始来源保留。已经归一化的普通输入不能再次扣除缓存命中。
     ///
     /// `Admission::Throttled`，或同一 `RequestId` 已经冻结或结算过时，不再冻结、不再调用上游。
     ///
@@ -38,7 +40,7 @@ pub trait Gateway {
     ///
     /// `ApiKeys::authenticate` 返回 `None` 时为 `Rejection::Unauthenticated`。`ApiKeys::limit` 返回 `None` 时为 `Rejection::UnknownKey`。`Admission::Throttled` 时为 `Rejection::RateLimited`。同一 `RequestId` 已经冻结或结算过时为 `Rejection::DuplicateRequest`。`Wallet::hold` 返回余额不足、超限或币种不一致时，分别为 `Rejection::InsufficientBalance`、`Rejection::LimitExceeded`、`Rejection::CurrencyMismatch`。这些拒绝由 `Rejection` 转换成 `Self::Error`。
     ///
-    /// `Adapter::prepare` 失败、没有价格、价格为 0、所有候选渠道都在响应头之前失败，以及其余 `BillingRejection`（如 `Overflow`、`HoldNotFound`、`HoldMismatch`）和 `WalletError::Storage`，作为 `Self::Error` 返回，不映射成 `Rejection`。还没调用上游、且 `hold` 已经返回 `HoldId` 时，用这个令牌 `release`。没有令牌时什么都不释放。
+    /// `Adapter::prepare` 失败、没有价格、普通输入或输出售价为 0、所有候选渠道都在响应头之前失败，以及其余 `BillingRejection`（如 `Overflow`、`HoldNotFound`、`HoldMismatch`）和 `WalletError::Storage`，作为 `Self::Error` 返回，不映射成 `Rejection`。还没调用上游、且 `hold` 已经返回 `HoldId` 时，用这个令牌 `release`。没有令牌时什么都不释放。
     fn handle(
         &self,
         key: &str,
@@ -58,7 +60,7 @@ pub trait Spawn: Send + Sync + 'static {
     fn sleep(&self, duration: Duration) -> impl core::future::Future<Output = ()> + Send;
 }
 
-/// 每个请求先读一次请求时刻 `at`，再对每个候选渠道按同一个 `at` 各取一份快照。快照既能计价（`Pricing`），也能交出它背后的售价版本（`Quoted`），网关据此构造 `PricingBasis`。冻结取各份快照对冻结用量上限计价的最大值，结算只用实际渠道自己的那份。没有价格或价格为 0 的渠道不得参与，没有一个渠道能用时不得冻结。
+/// 每个请求先读一次请求时刻 `at`，再对每个候选渠道按同一个 `at` 各取一份快照。快照既能计价（`Pricing`），也能交出它背后的售价版本（`Quoted`），网关据此构造 `PricingBasis`。冻结取各份快照对冻结用量上限计价的最大值，结算只用实际渠道自己的那份。价格缺失或普通输入、输出任一售价为 0 的渠道不得参与，没有一个渠道能用时不得冻结。
 pub trait PriceSource: Send + Sync + 'static {
     /// 支持计价并携带售价版本的价格快照类型。
     type Prices: Pricing<Usage = ModelUsage, Error: Send> + Quoted + Send + 'static;
@@ -69,7 +71,7 @@ pub trait PriceSource: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// 价格表读不出来，该渠道在 `at` 时刻没有价格，或有零价、非 `USD` 等坏行时返回 `Self::Error`，不能用部分价格表继续。
+    /// 价格表读不出来，该渠道在 `at` 时刻没有价格，或有普通输入或输出售价为 0、缓存售价高于普通输入售价、非 `USD` 等坏行时返回 `Self::Error`，不能用部分价格表继续。仅缓存售价为 0 时按普通输入价计，保留原版本。
     fn snapshot(
         &self,
         channel: &ChannelId,
@@ -132,7 +134,7 @@ pub trait Reconciliation: Send + Sync + 'static {
 
     /// 显式结算。必须把 `pending.hold` 原样交给 `Wallet::settle`，并带上同一条的账户和请求。不能只按账户和请求结算。`Wallet::settle` 的 `basis` 取名单里匹配到的那一条（`UsageUnreadable` 或 `SettleUnfinished`）自带的 `basis`，原样交出，不由调用方传入。
     ///
-    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格（`ReconcileQuote::Missing`）或单价为 0（`ReconcileQuote::Zero`）时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。对 `UsageUnreadable`，传入 `ReconcileQuote::Priced` 且金额为 0 仍返回 `ZeroPrice`（若已核实真实用量为 0 且费用为 0，按上方扫描器规则改走 `Reconciliation::release` 无扣费退回且不发 `HoldExpiredReleased`）；对已确认实际用量的 `SettleUnfinished`，`ReconcileQuote::Priced` 只能等于名单上记录的金额（若当时确认的实际费用恰好为 0 且落入 `SettleUnfinished`，允许按相同的 `Priced(0)` 完成补结，不死锁）。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按当前余额与负余额下限原子判定；对于原为 `UsageUnreadable` 的项，实现必须先校验金额币种为 `USD`、金额在账本 `i64::MAX` 范围内、且原 `PricingBasis` 单价均为 `USD` 且单价与 `at` 不超过 `i64::MAX`（任一不满足则直接返回对应错误、不改名单），校验通过后、调用 `Wallet::settle` 前先原子提交持久化状态转换，将其转为 `Suspended::SettleUnfinished { pending, amount, basis }`（保留已确认金额与原 `PricingBasis`，并与并发的 24 小时自动释放互斥竞争同一状态转换），防止进程崩溃、透支拒结或临时存储故障后被扫描器误释放丢失已确认费用。同 `Wallet::settle`，补结不因密钥 `KeyCap` 拒结，完整结算金额计入该密钥累计花费以限制其后续新冻结。`ReleaseUnfinished` 不能改成结算。
+    /// `UsageUnreadable` 与 `SettleUnfinished` 在没有价格（`ReconcileQuote::Missing`）或有效单价为 0（`ReconcileQuote::Zero`，不含按普通输入价计费的缓存价占位值）时都拒绝，分别返回 `MissingPrice`、`ZeroPrice`，不按 0 结算，名单保留。对 `UsageUnreadable`，传入 `ReconcileQuote::Priced` 且金额为 0 仍返回 `ZeroPrice`（若已核实真实用量为 0 且费用为 0，按上方扫描器规则改走 `Reconciliation::release` 无扣费退回且不发 `HoldExpiredReleased`）；对已确认实际用量的 `SettleUnfinished`，`ReconcileQuote::Priced` 只能等于名单上记录的金额（若当时确认的实际费用恰好为 0 且落入 `SettleUnfinished`，允许按相同的 `Priced(0)` 完成补结，不死锁）。币种不是 `USD` 时返回 `BillingRejection::CurrencyMismatch`。允许提交大于冻结额的实际金额，由 `Wallet::settle` 按当前余额与负余额下限原子判定；对于原为 `UsageUnreadable` 的项，实现必须先校验金额币种为 `USD`、金额在账本 `i64::MAX` 范围内、且原 `PricingBasis` 单价均为 `USD` 且单价与 `at` 不超过 `i64::MAX`（任一不满足则直接返回对应错误、不改名单），校验通过后、调用 `Wallet::settle` 前先原子提交持久化状态转换，将其转为 `Suspended::SettleUnfinished { pending, amount, basis }`（保留已确认金额与原 `PricingBasis`，并与并发的 24 小时自动释放互斥竞争同一状态转换），防止进程崩溃、透支拒结或临时存储故障后被扫描器误释放丢失已确认费用。同 `Wallet::settle`，补结不因密钥 `KeyCap` 拒结，完整结算金额计入该密钥累计花费以限制其后续新冻结。`ReleaseUnfinished` 不能改成结算。
     ///
     /// # Errors
     ///
@@ -154,4 +156,177 @@ pub trait Reconciliation: Send + Sync + 'static {
         &self,
         pending: &PendingHold,
     ) -> impl core::future::Future<Output = Result<(), ReconcileError<Self::Error>>> + Send;
+}
+
+use crate::errors::LifecycleError;
+use crate::model::{
+    AdmissionExit, AdmissionTicket, Diagnostic, DrainResult, Handoff, TaskCounts, Terminal, Writer,
+};
+
+/// 数据库、鉴权、目录、计价、钱包和管理入口全部装配后才可就绪。
+pub trait TaskControl {
+    /// 仅存活或仅端口可用时不得判为业务就绪。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn ready(&self) -> impl core::future::Future<Output = Result<bool, LifecycleError>> + Send;
+    /// 只读原任务集。断连不得取消必要结算，已冻结未入队的补偿也需追踪。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn counts(
+        &self,
+    ) -> impl core::future::Future<Output = Result<TaskCounts, LifecycleError>> + Send;
+    /// 先停新冻结，再关闭接入。已获令牌而无法入队的请求用原令牌补偿，重复关闭幂等。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn close(
+        &self,
+        writer: Writer,
+    ) -> impl core::future::Future<Output = Result<TaskCounts, LifecycleError>> + Send;
+    /// 不得无限等待。超时保留未决，关键交接失败需异常退出。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn drain(
+        &self,
+        writer: Writer,
+        deadline: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<DrainResult, LifecycleError>> + Send;
+}
+
+/// 同一租约内原子校验代次与资金操作，旧写入者不得继续。
+pub trait Recovery {
+    /// 独占写入，只有旧租约已失效才可接管，重复接管不得重复收费。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn take_over(
+        &self,
+        instance: String,
+        now: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<Writer, LifecycleError>> + Send;
+    /// 发送和接收阶段须绑定唯一尝试及待核记录，计量后只接受真实读数或对应的待处理依据。排空保留原阶段证据。拒绝后退。交付终止帧前持久保存可验证计量。相同记录幂等，拒绝变更原冻结、尝试、金额和价格依据。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn persist(
+        &self,
+        writer: Writer,
+        record: Handoff,
+    ) -> impl core::future::Future<Output = Result<(), LifecycleError>> + Send;
+    /// 只读取已提交记录，按账户和请求号关联尝试。未知结果禁止再次推理，不虚构报价。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn restore(
+        &self,
+        writer: Writer,
+    ) -> impl core::future::Future<Output = Result<Vec<Handoff>, LifecycleError>> + Send;
+    /// 仅对已核实费用，按原金额和原快照补结。失去租约或写入失败不得转释放。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn retry_charge(
+        &self,
+        writer: Writer,
+        record: Handoff,
+    ) -> impl core::future::Future<Output = Result<Terminal, LifecycleError>> + Send;
+    /// 仅处理已核实可释放的原令牌，重复操作无第二次退款。拒绝释放已知费用。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn retry_release(
+        &self,
+        writer: Writer,
+        record: Handoff,
+    ) -> impl core::future::Future<Output = Result<Terminal, LifecycleError>> + Send;
+    /// 每十分钟复查。超一小时核已知用量，超二十四小时仅按既定规则释放无用量项并告警。待核实与已知无用量分开。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn scan(
+        &self,
+        writer: Writer,
+        now: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<Vec<Handoff>, LifecycleError>> + Send;
+}
+
+/// 普通日志不能充当关键事件回执。
+pub trait ReliableReport {
+    /// 按请求关联阶段和结果，队列已满时显式报告丢弃。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn log(
+        &self,
+        event: Diagnostic,
+    ) -> impl core::future::Future<Output = Result<(), LifecycleError>> + Send;
+    /// 仅持久化成功后返回稳定回执。重放去重，封存、延迟写错及超时显式失败。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn commit(
+        &self,
+        event: Diagnostic,
+        deadline: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<String, LifecycleError>> + Send;
+    /// 触发可追踪告警。返回受理号不表示人员已确认。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `LifecycleError`，无法确认结果时不得当作成功。
+    fn alert(
+        &self,
+        event: Diagnostic,
+    ) -> impl core::future::Future<Output = Result<String, LifecycleError>> + Send;
+}
+
+/// 新冻结与停机门禁共享原子准入点。登记不能代替账户鉴权和限额检查。
+pub trait AdmissionControl {
+    /// 仅接纳通过认证的原主体，按账户和请求标识排他登记。成功后计入在途。
+    ///
+    /// # Errors
+    /// 门禁已关、租约无效、主体已失效或请求重复时拒绝，不得开始冻结。
+    fn begin(
+        &self,
+        writer: Writer,
+        principal: identity::model::Principal,
+        request: RequestId,
+    ) -> impl core::future::Future<Output = Result<AdmissionTicket, LifecycleError>> + Send;
+
+    /// 同一登记只完成一次。转交任务或补偿完成后才移除准入计数。
+    ///
+    /// # Errors
+    /// 代次、账户、请求、密钥或实际持有的令牌不一致时拒绝。交接失败不得提前清零。
+    fn transfer(
+        &self,
+        ticket: AdmissionTicket,
+        exit: AdmissionExit,
+    ) -> impl core::future::Future<Output = Result<TaskCounts, LifecycleError>> + Send;
+}
+
+use crate::errors::InstallError;
+use crate::model::{Installation, Schema};
+
+/// 仅在本实例的受管组件内执行。目标清单来自批准的部署制品，不能由公网调用方指定。
+pub trait Deployment {
+    /// 只读检查全部受管模块，尚无业务表的已配置库返回空历史。不能把连接失败当作空库。
+    ///
+    /// # Errors
+    /// 存储不可用、缺少受管库或无法确定历史时返回错误。
+    fn inspect(
+        &self,
+    ) -> impl core::future::Future<Output = Result<Vec<Schema>, InstallError>> + Send;
+
+    /// 排他核实每个库的历史均为目标前缀后再追加。每个迁移与其登记原子提交。
+    /// 跨库失败保留已提交前缀，重启时先读回。相同目标再次执行返回空增量。
+    /// 禁止重置业务数据、修改账本或自动降级。全部读回与目标一致后才允许进行业务就绪检查。
+    ///
+    /// # Errors
+    /// 清单不完整、版本漂移、锁冲突或提交结果未确认均不得返回成功。
+    fn migrate(
+        &self,
+        target: Vec<Schema>,
+    ) -> impl core::future::Future<Output = Result<Installation, InstallError>> + Send;
 }
