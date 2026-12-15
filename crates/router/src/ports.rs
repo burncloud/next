@@ -115,3 +115,60 @@ pub trait ChannelRanker {
         averages: &ModelAverages,
     ) -> Vec<ChannelId>;
 }
+
+use crate::errors::RoutingError;
+use crate::model::{AttemptSample, ChannelMetrics, NextAttempt, ProtocolProfile, RetryContext};
+use kernel::model::UnixMillis;
+
+/// 仅返回匹配模型、服务档位和渠道的已登记适配配置。
+pub trait ProtocolRegistry {
+    /// 先检查模型与准确的适配版本，拒绝未声明的能力。不得因模型名近似回退。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `RoutingError`，无法确认结果时不得当作成功。
+    fn profile(
+        &self,
+        channel: ChannelId,
+        official: ModelId,
+        stream: bool,
+    ) -> impl core::future::Future<Output = Result<ProtocolProfile, RoutingError>> + Send;
+    /// 发头后不再切换。未发头时仅连接失败、首次超时、429 和 5xx 可重试，普通 4xx 透传。全部失败优先返回最近可重试响应，无响应则失败。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `RoutingError`，无法确认结果时不得当作成功。
+    fn retry(
+        &self,
+        context: RetryContext,
+    ) -> impl core::future::Future<Output = Result<NextAttempt, RoutingError>> + Send;
+}
+
+/// 按实际尝试记录。所有一小时窗口严格取结束时刻前 3600000 毫秒开区间，含结束时刻。
+pub trait Observations {
+    /// 同尝试幂等。连接失败、超时、429 和 5xx 记失败。普通 4xx 不进分母。缺失首段或时长不得写成零。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `RoutingError`，无法确认结果时不得当作成功。
+    fn record(
+        &self,
+        sample: AttemptSample,
+    ) -> impl core::future::Future<Output = Result<(), RoutingError>> + Send;
+    /// 按模型与渠道聚合，首段取 P50，速度按有效输出量与耗时折算每秒。缺样本返回未知指标。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `RoutingError`，无法确认结果时不得当作成功。
+    fn metrics(
+        &self,
+        channel: ChannelId,
+        model: ModelId,
+        end: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<ChannelMetrics, RoutingError>> + Send;
+    /// 只统计同模型同窗口的有效观测，禁止混合其他模型、使用未来样本或把未知填为零。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `RoutingError`，无法确认结果时不得当作成功。
+    fn averages(
+        &self,
+        model: ModelId,
+        end: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<ModelAverages, RoutingError>> + Send;
+}

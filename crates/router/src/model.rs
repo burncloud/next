@@ -66,3 +66,113 @@ pub enum NoResponse {
     /// 等待响应头超时。
     TimedOut,
 }
+
+use kernel::model::{AccountId, ModelId, RequestId, UnixMillis};
+
+/// 模型名称不能代替适配器选择，必须核对版本及能力。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WireProtocol {
+    /// 聊天消息与终止用量。
+    Gpt,
+    /// 原生消息、工具和缓存分项。
+    Claude,
+    /// 候选增量、用量元数据和安全结束原因。
+    Gemini,
+    /// 推理输出及缓存命中。
+    DeepSeek,
+    /// 指定版本原生参数和终止状态。
+    Glm,
+    /// 明确端点和增量选项。
+    Qwen,
+    /// 具名适配配置，不能通配。
+    Compatible(String),
+    /// 已通过探活的引擎版本。
+    Local(String),
+}
+
+/// 使用上架映射核对本次协议。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolProfile {
+    /// 显式协议。
+    pub protocol: WireProtocol,
+    /// 已验证的适配版本。
+    pub version: String,
+    /// 实际渠道。
+    pub channel: ChannelId,
+    /// 官网模型。
+    pub official: ModelId,
+    /// 实际上游模型。
+    pub upstream: ModelId,
+    /// 流式选项。
+    pub streaming: bool,
+    /// 已配置上限。
+    pub max_output: u64,
+}
+
+/// 分开统计各类故障。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// 上游 HTTP 状态。
+    Connected(u16),
+    /// 建连失败。
+    ConnectFailed,
+    /// 未收响应头。
+    FirstByteTimeout,
+    /// 开始转发后断流。
+    Interrupted,
+    /// 读流超时。
+    IdleTimeout,
+}
+
+/// 同一次尝试最多一条最终样本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptSample {
+    /// 账户。
+    pub account: AccountId,
+    /// 原请求。
+    pub request: RequestId,
+    /// 不含密钥的唯一尝试号。
+    pub trace: String,
+    /// 渠道。
+    pub channel: ChannelId,
+    /// 官网名。
+    pub model: ModelId,
+    /// 完成时刻。
+    pub at: UnixMillis,
+    /// 最终结果。
+    pub outcome: Outcome,
+    /// 到首个有效内容的时长。
+    pub first_content_ms: Option<u64>,
+    /// 有效输出时长。
+    pub output_ms: Option<u64>,
+    /// 可信输出量。
+    pub output_tokens: Option<u64>,
+}
+
+/// 对外响应不可拼接。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextAttempt {
+    /// 下一个尚未尝试的候选。
+    Retry,
+    /// 透传最近可重试的响应。
+    ForwardLast,
+    /// 当前响应。
+    Respond,
+    /// 无可返回响应。
+    Fail,
+    /// 不切换，继续处理原流或返回中断。
+    KeepStream,
+}
+
+/// 限同一个请求时点和预留范围。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryContext {
+    /// 当前尝试结果。
+    pub outcome: Outcome,
+    /// 已向客户发送响应头。
+    pub headers_sent: bool,
+    /// 未尝试候选数。
+    pub remaining: u32,
+    /// 最近可重试响应状态。
+    pub previous_status: Option<u16>,
+}
