@@ -6,7 +6,14 @@ use kernel::model::{
 /// USD 账户默认允许的小额负余额上限绝对值（$5.00，即 `5_000_000_000` 纳单位）。
 pub const DEFAULT_USD_OVERDRAFT_LIMIT: u64 = 5_000_000_000;
 
-/// 单次推理请求的分类 token 用量。
+/// 单次推理请求的分类 token 用量。仅当上游给出含命中的总输入时，归一化阶段减一次缓存命中。
+/// 缓存数超过该总输入时拒绝。已经分列的输入不再扣减。输出已含推理时同理，不再累加。
+///
+/// ```
+/// use billing::model::TokenUsage;
+/// let normalized = TokenUsage { input_tokens: 40, cached_input_tokens: 60, output_tokens: 8 };
+/// assert_eq!(normalized.input_tokens + normalized.cached_input_tokens, 100);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TokenUsage {
     /// 不含缓存命中的输入 token。
@@ -185,7 +192,7 @@ pub enum DiscountScope {
 pub struct TokenPrices {
     /// 不含缓存命中的输入 token 单价，每百万 token。
     pub input: Money,
-    /// 命中缓存的输入 token 单价，每百万 token。
+    /// 每百万命中输入的单价。原始价为 0 表示未单列，按普通输入价计费。高于普通输入价时拒绝。
     pub cached_input: Money,
     /// 含推理 token 的输出 token 单价，每百万 token。
     pub output: Money,
@@ -246,4 +253,169 @@ pub struct SellingPriceVersion {
     pub official: OfficialPriceVersionId,
     /// 追溯来源的渠道折扣版本标识。
     pub discount: DiscountVersionId,
+}
+
+use kernel::model::Period;
+
+/// 原始用量依据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UsageSource {
+    /// 可信供应商回执号。
+    Supplier(String),
+    /// 本地计量器版本。
+    Meter(String),
+    /// 断连估算器和词表版本，不能标为实测。
+    Estimate(String),
+}
+
+/// 与原冻结唯一关联的用量快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageRecord {
+    /// 原始冻结。
+    pub reservation: PendingHold,
+    /// 三类互斥数量。
+    pub tokens: TokenUsage,
+    /// 请求时刻的实际渠道价格。
+    pub basis: PricingBasis,
+    /// 计量依据。
+    pub source: UsageSource,
+}
+
+/// 仅允许已授权的账户。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BillQuery {
+    /// 账户。
+    pub account: AccountId,
+    /// 入账区间。
+    pub period: Period,
+    /// 同一范围的稳定游标。
+    pub cursor: Option<String>,
+    /// 正分页上限。
+    pub limit: u32,
+}
+
+/// 核账视图，不能通过此接口修改分录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BillPage {
+    /// 账本分录。
+    pub entries: Vec<Entry>,
+    /// 末页为空。
+    pub next: Option<String>,
+}
+
+/// 差额原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Difference {
+    /// 无本地匹配。
+    Unmatched,
+    /// 重复回执。
+    Duplicate,
+    /// 币种不符。
+    WrongCurrency,
+    /// 金额差异。
+    AmountMismatch,
+    /// 借贷不平。
+    Unbalanced,
+    /// 冻结与余额不符。
+    HoldMismatch,
+    /// 缺证。
+    MissingProof,
+}
+
+/// 核账对象按真实来源描述，不为未匹配的供应商账单捏造本地请求号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconcileTarget {
+    /// 可定位的本地单据。
+    Local(EntryRef),
+    /// 尚未找到对应本地单据的供应商账单行。
+    External(InvoiceLine),
+    /// 已关联的双方凭证。
+    Matched(EntryRef, InvoiceLine),
+    /// 只能定位到账户币种的余额差异。
+    Balance(kernel::model::Currency),
+}
+
+/// 单笔未决差异。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discrepancy {
+    /// 账户。
+    pub account: AccountId,
+    /// 差异来源。
+    pub reference: ReconcileTarget,
+    /// 分类。
+    pub reason: Difference,
+    /// 核账证据编号。
+    pub evidence: String,
+}
+
+/// 外部账单行只读输入。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvoiceLine {
+    /// 渠道。
+    pub channel: ChannelId,
+    /// 最终单号。
+    pub invoice: String,
+    /// 单内行号。
+    pub line: String,
+    /// 上游尝试标识。
+    pub trace: String,
+    /// 实际采购金额。
+    pub amount: Money,
+    /// 业务发生时间。
+    pub at: UnixMillis,
+}
+
+/// 只允许精确匹配。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriceTarget {
+    /// 官网平台。
+    pub platform: PlatformId,
+    /// 实际渠道。
+    pub channel: ChannelId,
+    /// 官网模型。
+    pub model: ModelId,
+    /// 请求到达时刻。
+    pub at: UnixMillis,
+}
+
+/// 交易快照来源。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriceLineage {
+    /// 原官网版本。
+    pub official: OfficialPriceVersion,
+    /// 适用折扣。
+    pub discount: DiscountVersion,
+    /// 销售及采购估价版本。
+    pub selling: SellingPriceVersion,
+    /// 已批准策略版本。
+    pub policy: String,
+}
+
+/// 待检查的来源，不能把缺失折扣视为采购事实。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriceInput {
+    /// 官网报价。
+    Official(OfficialPriceVersion),
+    /// 授权折扣。
+    Discount(DiscountVersion),
+}
+
+/// 审核决定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriceReview {
+    /// 接受候选。
+    Accept,
+    /// 拒绝并保留旧价。
+    Reject,
+}
+
+/// 更新结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshResult {
+    /// 已发布。
+    Published(SellingPriceVersionId),
+    /// 版本无变化。
+    Unchanged,
+    /// 待审核单号。
+    Pending(String),
 }

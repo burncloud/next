@@ -18,7 +18,8 @@ pub trait Pricing {
 
     /// # Errors
     ///
-    /// 没配价格的模型、或金额溢出时返回 `Self::Error`，不按 0 计价，不回退到其他模型的价格。
+    /// 普通输入、命中和输出分别乘单价，合计仅向上取整一次。普通输入或输出单价为 0、
+    /// 缓存价高于普通输入价、没配价格的模型或金额溢出时返回 `Self::Error`，不按 0 计价，不回退到其他模型的价格。仅缓存价为 0 时使用同模型本版本普通输入价。
     fn price(&self, usage: &Self::Usage) -> Result<Money, Self::Error>;
 }
 
@@ -223,4 +224,131 @@ pub trait PriceVersions {
     ) -> impl core::future::Future<
         Output = Result<SellingPriceVersion, PriceVersionError<Self::Error>>,
     > + Send;
+}
+
+use crate::errors::AccountingError;
+use crate::model::{
+    BillPage, BillQuery, Discrepancy, InvoiceLine, PriceInput, PriceLineage, PriceReview,
+    PriceTarget, RefreshResult, UsageRecord,
+};
+use kernel::model::Period;
+
+/// 读写以账户、请求号和冻结令牌为边界。分录只可追加。
+pub trait Statements {
+    /// 同冻结同依据重放不新增记录，异值拒绝。非缓存输入不含命中，推理只计入输出一次。不能将缺失用量写为零。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn record_usage(
+        &self,
+        reading: UsageRecord,
+    ) -> impl core::future::Future<Output = Result<(), AccountingError>> + Send;
+    /// 返回原始三类计数、来源及冻结关联，缺证不得替换成当前价格。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn usage(
+        &self,
+        account: AccountId,
+        request: RequestId,
+    ) -> impl core::future::Future<Output = Result<UsageRecord, AccountingError>> + Send;
+    /// 按账户与入账区间稳定分页，越权或游标错配拒绝。已纠正的原分录依然存在。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn entries(
+        &self,
+        query: BillQuery,
+    ) -> impl core::future::Future<Output = Result<BillPage, AccountingError>> + Send;
+    /// 追踪实际渠道及原计价版本到来源，禁用当前版本填补历史缺口。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn trace(
+        &self,
+        account: AccountId,
+        request: RequestId,
+    ) -> impl core::future::Future<Output = Result<PriceLineage, AccountingError>> + Send;
+    /// 同一快照核对借贷、期初期末、在途及冻结。失败与无差异分开，复核不修改历史。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn reconcile(
+        &self,
+        account: AccountId,
+        currency: Currency,
+        period: Period,
+    ) -> impl core::future::Future<Output = Result<Vec<Discrepancy>, AccountingError>> + Send;
+    /// 校验原渠道和尝试归属。重复、缺失、金额或币种不符逐项报告，不据此付款。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn match_invoice(
+        &self,
+        account: AccountId,
+        invoice: Vec<InvoiceLine>,
+    ) -> impl core::future::Future<Output = Result<Vec<Discrepancy>, AccountingError>> + Send;
+}
+
+/// 按请求时刻确定版本。异常候选不得覆盖已生效版本。
+pub trait PricePublication {
+    /// 只接收获准来源且保存版本及采集凭据引用，解析失败拒绝发布。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn official(
+        &self,
+        platform: PlatformId,
+        model: ModelId,
+        at: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<OfficialPriceVersion, AccountingError>> + Send;
+    /// 只读取授权折扣。范围错配、分母为零或来源无效均拒绝。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn discount(
+        &self,
+        channel: ChannelId,
+        scope: DiscountScope,
+        at: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<DiscountVersion, AccountingError>> + Send;
+    /// 只用获批整数比例和舍入规则。核对来源与时刻，区分版本进价与实际采购费用。拒绝溢出。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn calculate(
+        &self,
+        target: PriceTarget,
+        official: OfficialPriceVersion,
+        discount: DiscountVersion,
+        policy: String,
+    ) -> impl core::future::Future<Output = Result<PriceLineage, AccountingError>> + Send;
+    /// 未生效、过期或来源错误不替换旧价。异常跳变和非法零价隔离，同一来源版本幂等。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn refresh(
+        &self,
+        target: PriceTarget,
+        candidate: PriceInput,
+    ) -> impl core::future::Future<Output = Result<RefreshResult, AccountingError>> + Send;
+    /// 核实运营权限、原单和版本。重复同决定只能生效一次，相反决定拒绝，保留审计。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn review(
+        &self,
+        pending: String,
+        actor: String,
+        decision: PriceReview,
+        at: UnixMillis,
+    ) -> impl core::future::Future<Output = Result<RefreshResult, AccountingError>> + Send;
+    /// 仅取生效时间不晚于请求时刻的最新匹配版本，缺价不得回退到其他模型或渠道。
+    ///
+    /// # Errors
+    /// 违反上述条件返回 `AccountingError`，无法确认结果时不得当作成功。
+    fn at(
+        &self,
+        target: PriceTarget,
+    ) -> impl core::future::Future<Output = Result<PriceLineage, AccountingError>> + Send;
 }
