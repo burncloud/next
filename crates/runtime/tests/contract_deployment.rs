@@ -19,7 +19,7 @@ fn repeated_target_can_report_history_without_reapplying_it() {
             component: "ledger".into(),
             history: vec![Migration {
                 version: 1,
-                digest: kernel::model::ArtifactDigest([1; 32]),
+                digest: kernel::model::ArtifactDigest::new([1; 32]),
             }],
         }],
         applied: Vec::new(),
