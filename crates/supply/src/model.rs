@@ -12,3 +12,128 @@ pub struct ModelRoute {
     /// 该渠道的上游使用的模型名。发给这个渠道的请求体里的模型名必须改成它，不得用于展示、取价或账单。
     pub upstream_model: ModelId,
 }
+
+use kernel::model::{AccountId, PlatformId, RequestId, UnixMillis};
+
+/// 供应主体的版本化记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Supplier {
+    /// 供应商标识。
+    pub id: String,
+    /// 是否允许新供给。
+    pub enabled: bool,
+    /// 当前版本。
+    pub revision: u64,
+}
+
+/// 平台的唯一归属。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Platform {
+    /// 平台。
+    pub id: PlatformId,
+    /// 已登记供应商。
+    pub supplier: String,
+    /// 是否允许新供给。
+    pub enabled: bool,
+    /// 当前版本。
+    pub revision: u64,
+}
+
+/// 渠道配置仅接受受管凭据引用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteConfig {
+    /// 渠道。
+    pub channel: ChannelId,
+    /// 平台。
+    pub platform: PlatformId,
+    /// 不含凭据值的引用。
+    pub credential_ref: String,
+    /// 渠道开关。
+    pub enabled: bool,
+    /// 当前版本。
+    pub revision: u64,
+}
+
+/// 区分渠道开关、健康和配额。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Availability {
+    /// 仅登记。
+    Registered,
+    /// 可供给。
+    Available,
+    /// 主体、平台或渠道停用。
+    Disabled,
+    /// 配额耗尽。
+    Exhausted,
+    /// 采样缺失或过期。
+    Unknown,
+}
+
+/// 单一渠道的完整供应清单，旧版本不能覆盖新快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// 来源渠道。
+    pub channel: ChannelId,
+    /// 单调来源序号。
+    pub revision: u64,
+    /// 授权来源引用。
+    pub source: String,
+    /// 官网名及精确上游映射。
+    pub routes: Vec<ModelRoute>,
+    /// 抓取与解析是否完整。
+    pub complete: bool,
+}
+
+/// 本次原子发布的变更。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogChange {
+    /// 新增或更新。
+    pub added: Vec<ModelRoute>,
+    /// 本渠道下架。
+    pub removed: Vec<ModelRoute>,
+    /// 生效版本。
+    pub revision: u64,
+}
+
+/// 当前物理容量与承诺限额分别记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capacity {
+    /// 渠道。
+    pub channel: ChannelId,
+    /// 物理并发槽位。
+    pub physical: Option<u64>,
+    /// 购买并发上限。
+    pub contracted: Option<u64>,
+    /// 剩余调用次数。
+    pub remaining: Option<u64>,
+    /// 已预留次数。
+    pub reserved: u64,
+    /// 采样时刻。
+    pub at: UnixMillis,
+}
+
+/// 预留与实际尝试唯一关联。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reservation {
+    /// 账户。
+    pub account: AccountId,
+    /// 原始请求。
+    pub request: RequestId,
+    /// 渠道。
+    pub channel: ChannelId,
+    /// 上游尝试标识。
+    pub attempt: String,
+    /// 租期结束。
+    pub expires: UnixMillis,
+}
+
+/// 释放槽位与消费调用额度分离。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapacityResult {
+    /// 可核实未发送。
+    Unused,
+    /// 已执行。
+    Consumed,
+    /// 未得到终态，保留待核。
+    Unknown,
+}
