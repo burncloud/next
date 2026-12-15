@@ -5,6 +5,7 @@ use kernel::model::{
 
 /// 按交易方向核对归属。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Party {
     /// 客户账户。
     Customer(AccountId),
@@ -14,6 +15,7 @@ pub enum Party {
 
 /// 不可变合同版本。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Agreement {
     /// 签约方。
     pub party: Party,
@@ -27,8 +29,29 @@ pub struct Agreement {
     pub terms: String,
 }
 
+impl Agreement {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        party: Party,
+        version: String,
+        currency: Currency,
+        valid: Period,
+        terms: String,
+    ) -> Self {
+        Self {
+            party,
+            version,
+            currency,
+            valid,
+            terms,
+        }
+    }
+}
+
 /// 一笔已履约交易。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Trade {
     /// 账户。
     pub account: AccountId,
@@ -50,8 +73,37 @@ pub struct Trade {
     pub source: String,
 }
 
+impl Trade {
+    /// 按参数原值构造记录。
+    /// `route` 依次为 `account`、`request`、`model`、`channel`。
+    /// `terms` 依次为 `contract`、`price`、`service`。
+    /// `receipt` 依次为 `amount`、`source`。
+    #[must_use]
+    pub fn new(
+        route: (AccountId, RequestId, ModelId, ChannelId),
+        terms: (Agreement, SellingPriceVersionId, Period),
+        receipt: (Money, String),
+    ) -> Self {
+        let (account, request, model, channel) = route;
+        let (contract, price, service) = terms;
+        let (amount, source) = receipt;
+        Self {
+            account,
+            request,
+            model,
+            channel,
+            contract,
+            price,
+            service,
+            amount,
+            source,
+        }
+    }
+}
+
 /// 独立收付款凭据。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Voucher {
     /// 归属方。
     pub party: Party,
@@ -65,8 +117,29 @@ pub struct Voucher {
     pub proof: String,
 }
 
+impl Voucher {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        party: Party,
+        reference: String,
+        amount: Money,
+        at: UnixMillis,
+        proof: String,
+    ) -> Self {
+        Self {
+            party,
+            reference,
+            amount,
+            at,
+            proof,
+        }
+    }
+}
+
 /// 每张单据行只能归属一个生效批次。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SettlementBatch {
     /// 供应商。
     pub supplier: String,
@@ -78,8 +151,27 @@ pub struct SettlementBatch {
     pub confirmation: Voucher,
 }
 
+impl SettlementBatch {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        supplier: String,
+        batch: String,
+        lines: Vec<InvoiceKey>,
+        confirmation: Voucher,
+    ) -> Self {
+        Self {
+            supplier,
+            batch,
+            lines,
+            confirmation,
+        }
+    }
+}
+
 /// 单币种归集。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Grouping {
     /// 本账户单请求。
     Request(RequestId),
@@ -93,6 +185,7 @@ pub enum Grouping {
 
 /// 缺少最终成本时不得确认实际毛利。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Margin {
     /// 确认销售额。
     pub sales: Money,
@@ -106,8 +199,29 @@ pub struct Margin {
     pub pending: u64,
 }
 
+impl Margin {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        sales: Money,
+        estimate: Money,
+        actual: Option<Money>,
+        profit: Option<SignedMoney>,
+        pending: u64,
+    ) -> Self {
+        Self {
+            sales,
+            estimate,
+            actual,
+            profit,
+            pending,
+        }
+    }
+}
+
 /// 财务期间明细，金额均使用同一币种。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Statement {
     /// 期初。
     pub opening: SignedMoney,
@@ -131,8 +245,39 @@ pub struct Statement {
     pub unmatched: Vec<String>,
 }
 
+impl Statement {
+    /// 按参数原值构造记录。
+    /// `balances` 依次为 `opening`、`closing`、`change`。
+    /// `collections` 依次为 `revenue`、`receivable`、`received`。
+    /// `expenses` 依次为 `paid`、`refunds`、`payable`。
+    #[must_use]
+    pub fn new(
+        balances: (SignedMoney, SignedMoney, SignedMoney),
+        collections: (Money, Money, Money),
+        expenses: (Money, Money, Money),
+        unmatched: Vec<String>,
+    ) -> Self {
+        let (opening, closing, change) = balances;
+        let (revenue, receivable, received) = collections;
+        let (paid, refunds, payable) = expenses;
+        Self {
+            opening,
+            closing,
+            change,
+            revenue,
+            receivable,
+            received,
+            paid,
+            refunds,
+            payable,
+            unmatched,
+        }
+    }
+}
+
 /// 仅声明技术准入边界，未批准时关闭。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PolicyScope {
     /// 套餐。
     Package,
@@ -144,6 +289,7 @@ pub enum PolicyScope {
 
 /// 服务端核验授权出处、版本和范围，引用本身不是审批。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PolicyRef {
     /// 功能。
     pub scope: PolicyScope,
@@ -153,8 +299,21 @@ pub struct PolicyRef {
     pub approval: String,
 }
 
+impl PolicyRef {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(scope: PolicyScope, version: String, approval: String) -> Self {
+        Self {
+            scope,
+            version,
+            approval,
+        }
+    }
+}
+
 /// 不定义续期周期、宽限期或退款金额。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SubscriptionChange {
     /// 续期。
     Renew,
@@ -166,6 +325,7 @@ pub enum SubscriptionChange {
 
 /// 经受信支付适配层核验后交付。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PaymentNotice {
     /// 收款通知。
     Collected(Voucher),
@@ -177,6 +337,7 @@ pub enum PaymentNotice {
 
 /// 默认禁止产生财务副作用。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GateDecision {
     /// 未获批准。
     Disabled,
@@ -188,6 +349,7 @@ pub enum GateDecision {
 
 /// 同一行号在不同发票下不是同一笔支出。金额及证明不属于幂等键，同键异值必须拒绝。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InvoiceKey {
     /// 供应主体。
     pub supplier: String,
@@ -197,4 +359,17 @@ pub struct InvoiceKey {
     pub invoice: String,
     /// 发票内行号。
     pub line: String,
+}
+
+impl InvoiceKey {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(supplier: String, channel: ChannelId, invoice: String, line: String) -> Self {
+        Self {
+            supplier,
+            channel,
+            invoice,
+            line,
+        }
+    }
 }
