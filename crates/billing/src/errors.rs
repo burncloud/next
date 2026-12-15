@@ -4,6 +4,7 @@
 /// `UnsupportedCurrency`：结算依据（`PricingBasis`）中的单价含不受支持的币种（非 `USD`，含全非 `USD` 或混用币种）。
 /// `Overflow`：金额相加溢出，或结算依据（`PricingBasis`）的时刻 `at` 或任一单价超出可表示范围（超过 `i64::MAX`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum BillingRejection {
     /// 账户可用余额不足或已处于负余额状态。
     InsufficientBalance,
@@ -33,6 +34,7 @@ pub enum BillingRejection {
 
 /// 钱包或账本操作失败：业务拒绝或底层存储错误。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WalletError<E> {
     /// 业务规则拒绝。
     Rejected(BillingRejection),
@@ -42,6 +44,7 @@ pub enum WalletError<E> {
 
 /// 开户或入账被拒绝的原因。接受哪些币种不在这里规定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FundingRejection {
     /// 该实现不支持传入的币种。
     UnsupportedCurrency,
@@ -59,6 +62,7 @@ pub enum FundingRejection {
 
 /// 开户或入账失败：业务拒绝或底层存储错误。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FundingError<E> {
     /// 业务规则拒绝。
     Rejected(FundingRejection),
@@ -71,6 +75,7 @@ pub enum FundingError<E> {
 /// `NoEffectiveVersion`：该查询键在该时刻没有生效版本。
 /// `DuplicateEffectiveAt`：同一查询键、同一生效时间已经有一条。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PriceVersionRejection {
     /// 查询键在给定时刻没有生效的版本。
     NoEffectiveVersion,
@@ -80,6 +85,7 @@ pub enum PriceVersionRejection {
 
 /// 价格版本失败。`Rejected` 是业务拒绝，`Storage` 是存储失败，`E` 由实现定义。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PriceVersionError<E> {
     /// 业务规则拒绝。
     Rejected(PriceVersionRejection),
@@ -89,6 +95,7 @@ pub enum PriceVersionError<E> {
 
 /// 拒绝结果不代表副作用已提交。状态不明时先按原标识核实，不能换号重放。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AccountingError {
     /// 访问越界。
     Forbidden,

@@ -8,11 +8,11 @@ publish.workspace = true
 description.workspace = true
 
 [dependencies]
-kernel = { path = "../kernel", version = "=0.10.0" }
-identity = { path = "../identity", version = "=0.10.0" }
-billing = { path = "../billing", version = "=0.10.0" }
-supply = { path = "../supply", version = "=0.10.0" }
-operations = { path = "../operations", version = "=0.10.0" }
+kernel = { path = "../kernel", version = "=0.11.0" }
+identity = { path = "../identity", version = "=0.11.0" }
+billing = { path = "../billing", version = "=0.11.0" }
+supply = { path = "../supply", version = "=0.11.0" }
+operations = { path = "../operations", version = "=0.11.0" }
 
 [lints]
 workspace = true

@@ -76,10 +76,7 @@ pub fn bind_alert<P: ReliableReport>(port: &P, event: Diagnostic) {
 fn pending_cannot_be_mistaken_for_zero_or_release() {
     assert_ne!(Terminal::Pending, Terminal::Released);
     assert_ne!(
-        Terminal::Settled(Money {
-            currency: Currency::Usd,
-            minor_units: 0
-        }),
+        Terminal::Settled(Money::new(Currency::Usd, 0)),
         Terminal::Released
     );
     assert_ne!(AdmissionState::Stopped, AdmissionState::Draining);

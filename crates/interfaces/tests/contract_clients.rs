@@ -165,16 +165,10 @@ pub fn bind_statistics<P: OperatorApi>(
 
 #[test]
 fn customer_view_preserves_debt_and_hidden_cost_boundary() {
-    let view = BalanceView {
-        available: SignedMoney {
-            currency: Currency::Usd,
-            minor_units: -1,
-        },
-        held: Money {
-            currency: Currency::Usd,
-            minor_units: 0,
-        },
-    };
+    let view = BalanceView::new(
+        SignedMoney::new(Currency::Usd, -1),
+        Money::new(Currency::Usd, 0),
+    );
     assert_eq!(view.available.minor_units, -1);
     assert_ne!(EntryPoint::Ratzilla, EntryPoint::Ratatui);
     assert_ne!(Support::Disabled, Support::Enabled);

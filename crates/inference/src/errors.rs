@@ -1,5 +1,6 @@
 /// 拒绝结果不代表副作用已提交。状态不明时先按原标识核实，不能换号重放。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DeploymentError {
     /// 来源或租户无权访问。
     NotTrusted,

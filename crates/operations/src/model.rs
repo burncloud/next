@@ -2,6 +2,7 @@ use kernel::model::{ArtifactDigest, LeaseEpoch, Period, UnixMillis};
 
 /// 下游健康分项，不合并成单一进程状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Dependency {
     /// 存储。
     Database,
@@ -23,6 +24,7 @@ pub enum Dependency {
 
 /// 探活结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Condition {
     /// 业务就绪。
     Ready,
@@ -36,6 +38,7 @@ pub enum Condition {
 
 /// 进程存活不能替代业务就绪。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Status {
     /// 服务标识，不能仅靠依赖类别区分服务。
     pub service: String,
@@ -51,8 +54,31 @@ pub struct Status {
     pub epoch: Option<LeaseEpoch>,
 }
 
+impl Status {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        service: String,
+        alive: bool,
+        component: Dependency,
+        condition: Condition,
+        at: UnixMillis,
+        epoch: Option<LeaseEpoch>,
+    ) -> Self {
+        Self {
+            service,
+            alive,
+            component,
+            condition,
+            at,
+            epoch,
+        }
+    }
+}
+
 /// 按固定服务及时间窗口汇总。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Performance {
     /// 服务。
     pub service: String,
@@ -92,8 +118,53 @@ pub struct Performance {
     pub retained_until: UnixMillis,
 }
 
+impl Performance {
+    /// 按参数原值构造记录。
+    /// `scope` 依次为 `service`、`window`、`elapsed_ms`。
+    /// `traffic` 依次为 `concurrency`、`requests`、`successes`、`errors`。
+    /// `timing` 依次为 `latency_p95_ms`、`ttft_p50_ms`、`output_milli_tokens_per_second`。
+    /// `resources` 依次为 `cpu_ms`、`rss_peak_bytes`、`database_connections_peak`。
+    /// `backlog` 依次为 `discrepancies`、`active`、`pending`、`pending_settlement`。
+    #[must_use]
+    pub fn new(
+        scope: (String, Period, u64),
+        traffic: (u64, u64, u64, u64),
+        timing: (Option<u64>, Option<u64>, Option<u64>),
+        resources: (Option<u64>, Option<u64>, Option<u64>),
+        backlog: (Option<Vec<BalanceGap>>, u64, Option<u64>, Option<u64>),
+        retained_until: UnixMillis,
+    ) -> Self {
+        let (service, window, elapsed_ms) = scope;
+        let (concurrency, requests, successes, errors) = traffic;
+        let (latency_p95_ms, ttft_p50_ms, output_milli_tokens_per_second) = timing;
+        let (cpu_ms, rss_peak_bytes, database_connections_peak) = resources;
+        let (discrepancies, active, pending, pending_settlement) = backlog;
+        Self {
+            service,
+            window,
+            elapsed_ms,
+            concurrency,
+            requests,
+            successes,
+            errors,
+            latency_p95_ms,
+            ttft_p50_ms,
+            output_milli_tokens_per_second,
+            cpu_ms,
+            rss_peak_bytes,
+            database_connections_peak,
+            discrepancies,
+            active,
+            pending,
+            pending_settlement,
+            retained_until,
+        }
+    }
+}
+
 /// 在实施时复核审批与授权，拒绝复用到其他目标或版本。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Change {
     /// 幂等号。
     pub operation: String,
@@ -109,8 +180,31 @@ pub struct Change {
     pub approval: String,
 }
 
+impl Change {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        operation: String,
+        actor: String,
+        target: String,
+        expected: ArtifactDigest,
+        proposed: ArtifactDigest,
+        approval: String,
+    ) -> Self {
+        Self {
+            operation,
+            actor,
+            target,
+            expected,
+            proposed,
+            approval,
+        }
+    }
+}
+
 /// 重启受限于当前意图和写租约。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Restart {
     /// 服务。
     pub service: String,
@@ -126,8 +220,31 @@ pub struct Restart {
     pub incident: String,
 }
 
+impl Restart {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        service: String,
+        epoch: LeaseEpoch,
+        attempt: u32,
+        not_before: UnixMillis,
+        policy: String,
+        incident: String,
+    ) -> Self {
+        Self {
+            service,
+            epoch,
+            attempt,
+            not_before,
+            policy,
+            incident,
+        }
+    }
+}
+
 /// 备份回执不包含解密密钥。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Backup {
     /// 加密快照摘要。
     pub snapshot: ArtifactDigest,
@@ -141,8 +258,29 @@ pub struct Backup {
     pub retention_end: UnixMillis,
 }
 
+impl Backup {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        snapshot: ArtifactDigest,
+        point: UnixMillis,
+        key_ref: String,
+        schema: String,
+        retention_end: UnixMillis,
+    ) -> Self {
+        Self {
+            snapshot,
+            point,
+            key_ref,
+            schema,
+            retention_end,
+        }
+    }
+}
+
 /// 进行中的操作必须保留接管依据。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ChangeState {
     /// 已应用的审计号。
     Applied(String),
@@ -154,6 +292,7 @@ pub enum ChangeState {
 
 /// 受理与送达分开。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AlertState {
     /// 已创建。
     Open,
@@ -167,6 +306,7 @@ pub enum AlertState {
 
 /// 变更只附加记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OpsAudit {
     /// 原始审批与快照。
     pub change: Change,
@@ -178,11 +318,41 @@ pub struct OpsAudit {
     pub observed: ArtifactDigest,
 }
 
+impl OpsAudit {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(
+        change: Change,
+        at: UnixMillis,
+        result: ChangeState,
+        observed: ArtifactDigest,
+    ) -> Self {
+        Self {
+            change,
+            at,
+            result,
+            observed,
+        }
+    }
+}
+
 /// 对账按账户及币种分别记录，重复键或缺少应核账户不能报告完整对账。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BalanceGap {
     /// 核算账户。
     pub account: kernel::model::AccountId,
     /// 带符号差额，单位为十亿分之一主货币。
     pub difference: kernel::model::SignedMoney,
+}
+
+impl BalanceGap {
+    /// 按参数原值构造记录。
+    #[must_use]
+    pub fn new(account: kernel::model::AccountId, difference: kernel::model::SignedMoney) -> Self {
+        Self {
+            account,
+            difference,
+        }
+    }
 }
