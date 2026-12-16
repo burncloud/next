@@ -34,9 +34,9 @@ const EDGES: [(&str, &str); 23] = [
 ];
 
 const SCRIPT: &str = r#"
-import json, subprocess, sys
+import json, os, subprocess, sys
 root, locked, cargo = sys.argv[1], sys.argv[2], sys.argv[3]
-cmd = [cargo, "metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path", root + "/Cargo.toml"]
+cmd = [cargo, "metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path", os.path.join(root, "Cargo.toml")]
 if locked == "1":
     cmd.append("--locked")
 proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -45,24 +45,28 @@ if proc.returncode != 0:
     raise SystemExit(proc.returncode)
 meta = json.loads(proc.stdout)
 members = set(meta["workspace_members"])
+versions = {pkg["version"] for pkg in meta["packages"] if pkg["id"] in members}
+if locked == "1" and len(versions) != 1:
+    sys.exit("mixed contract versions: " + ", ".join(sorted(versions)))
 by_dir = {}
 for pkg in meta["packages"]:
     if pkg["id"] not in members:
         continue
     manifest = pkg["manifest_path"]
-    by_dir[manifest[: manifest.rfind("/")]] = pkg["name"]
+    by_dir[os.path.normcase(os.path.dirname(manifest))] = pkg["name"]
     sys.stdout.write("name\t%s\n" % pkg["name"])
 for pkg in meta["packages"]:
     if pkg["id"] not in members:
         continue
     for dep in pkg["dependencies"]:
         path = dep.get("path")
-        target = by_dir.get(path) if path else None
+        target = by_dir.get(os.path.normcase(os.path.normpath(path))) if path else None
         if not target or dep.get("source") is not None:
             sys.stderr.write("outside contract workspace: "+dep["name"])
             raise SystemExit(2)
-        if target:
-            sys.stdout.write("edge\t%s\t%s\n" % (pkg["name"], target))
+        if locked == "1" and dep["req"] != "=" + pkg["version"]:
+            sys.exit("contract dependency must be pinned: " + pkg["name"] + " -> " + target)
+        sys.stdout.write("edge\t%s\t%s\n" % (pkg["name"], target))
 "#;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -404,5 +408,42 @@ fn conditional_or_development_external_packages_fail_even_if_unused() {
         assert!(
             matches!(failures.as_slice(),[Fault::Parse { detail,.. }] if detail.contains("outside contract workspace: external"))
         );
+    }
+}
+
+#[test]
+fn locked_contracts_reject_mixed_versions_and_floating_requirements() {
+    for (version, requirement, fault) in [
+        ("0.5.0", "=0.5.0", None),
+        ("0.6.0", "=0.5.0", Some("mixed contract versions")),
+        ("0.5.0", "0.5.0", Some("contract dependency must be pinned")),
+        ("0.5.0", "*", Some("contract dependency must be pinned")),
+    ] {
+        let scratch = pair("");
+        scratch.write(
+            "crates/runtime/Cargo.toml",
+            &format!(
+                "[package]\nname = \"runtime\"\nversion = \"{version}\"\nedition = \"2021\"\n\n[dependencies]\nkernel = {{ path = \"../kernel\", version = \"{requirement}\" }}\n"
+            ),
+        );
+        let lock = Command::new(env!("CARGO"))
+            .args(["generate-lockfile", "--offline"])
+            .current_dir(&scratch.dir)
+            .output()
+            .unwrap();
+        assert!(
+            lock.status.success(),
+            "{}",
+            String::from_utf8_lossy(&lock.stderr)
+        );
+        let result = read_graph(&scratch.dir, true);
+        if let Some(reason) = fault {
+            assert!(
+                matches!(result, Err(Fault::Parse { ref detail, .. }) if detail.contains(reason)),
+                "version {version}, requirement {requirement}: expected {reason}"
+            );
+        } else {
+            assert!(result.is_ok_and(|graph| graph.faults.is_empty()));
+        }
     }
 }

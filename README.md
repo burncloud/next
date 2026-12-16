@@ -17,7 +17,7 @@
 
 `.github/workflows/ci.yml` 调用 [burncloud/ci](https://github.com/burncloud/ci) 的共享工作流，用来在另一个仓库里跑出真实的检查名。
 
-调用方 `uses` 用 `@latest`。每次 burncloud/ci 合并后先打 `vX.Y.Z`，再把 `latest` 移到同一提交。也可以钉 40 位完整 SHA，或不可移动的 `vX.Y.Z`。其他浮动名（`v1`、`main` 等）仍然禁止。
+调用方 `uses` 用 `@latest`。共享工作流合入 `main` 并通过该提交的检查后，由发布方把 `latest` 移到该提交。也可以钉 40 位完整 SHA，或不可移动的 `vX.Y.Z`。其他浮动名（`v1`、`main` 等）仍然禁止。
 
 ## 本地验证公共事件
 
@@ -51,6 +51,18 @@ cargo test --offline --locked -p kernel --test dependency_direction
 - 需要更新一项时，复制或克隆已有记录，再给目标字段赋值。结构体模式保留 `..`。
 - 匹配枚举时显式处理现有分支。遇到未知值应停止当前决策并保留原始证据。
 
+### 离线核对多个契约版本
+
+同一套交付物中的独立工作区可以锁定不同提交。1869199 的 Billing 和 Router 使用 Next 0.10.0（`3a45b1a74590bccaa29e7acca6f77ebc847d5862`），Console 的 reports 功能使用 0.11.0（`670925b754d38b533dfe91b9ad09efd833c050bd`）。这些提交用于重现当时的源码，不能据此判断主分支的发布状态。
+
+准备离线目录时，从每个使用方的 `Cargo.lock` 读取完整的 Git 来源和提交号。按仓库和提交分别保存目录源及校验文件。仅按仓库名称合并会让其中一个工作区找不到它指定的版本。准备好离线源后，分别在使用方根目录执行以下命令。
+
+```bash
+cargo metadata --locked --offline --all-features --format-version 1
+```
+
+核对输出中 Next 各包的 `source`、`version` 和 `manifest_path`。同一个 Next 工作区内的所有契约包必须使用同一版本，内部路径依赖须精确指定该版本。运行 `cargo test --locked --offline -p kernel --test dependency_direction` 检查本工作区的约束。此测试不会读取其他仓库的锁文件。
+
 ## 业务仓库
 
 业务代码不写在本仓库。新的业务仓库按领域单独创建，例如 burncloud/billing，用 git tag 或 40 位 rev 依赖这里的契约。
@@ -66,7 +78,7 @@ cargo test --offline --locked -p kernel --test dependency_direction
 
 下面是本仓库和业务仓库都要遵守的设置。这里不改组织设置，也不改任何仓库的规则集。
 
-调用方工作流 `.github/workflows/ci.yml` 的名字是 `CI`，不要改成 `Rust`。`uses` 用 `@latest`。每次 burncloud/ci 合并后先打 `vX.Y.Z`，再把 `latest` 移到同一提交。其他浮动名（`v1`、`main` 等）仍然禁止。检查名里的 `rust /` 来自 job id `rust`。
+调用方工作流 `.github/workflows/ci.yml` 的名字是 `CI`，不要改成 `Rust`。`uses` 用 `@latest`。共享工作流合入 `main` 并通过该提交的检查后，由发布方把 `latest` 移到该提交。其他浮动名（`v1`、`main` 等）仍然禁止。检查名里的 `rust /` 来自 job id `rust`。
 
 ### 仓库必须公开
 
