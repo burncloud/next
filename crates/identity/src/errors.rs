@@ -21,3 +21,22 @@ pub enum KeyLifecycleError<E> {
     /// 底层存储失败。
     Storage(E),
 }
+
+/// 拒绝结果不代表副作用已提交。状态不明时先按原标识核实，不能换号重放。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessError {
+    /// 未授权或已撤权。
+    Denied,
+    /// 已过期。
+    Expired,
+    /// 入口不符。
+    WrongAudience,
+    /// 租户或来源不符。
+    BindingMismatch,
+    /// 标识冲突或旧版本。
+    Conflict,
+    /// 防滥用拒绝。
+    RateLimited,
+    /// 存储、审计或钱包不可用。
+    Unavailable,
+}
