@@ -29,9 +29,11 @@ impl ApiKeys for Stub {
         &self,
         key: &str,
     ) -> impl Future<Output = Result<Option<Principal>, Self::Error>> + Send {
-        let principal = (key == "k").then(|| Principal {
-            account: AccountId::new(String::from("a")),
-            key: KeyId::new(String::from("k")),
+        let principal = (key == "k").then(|| {
+            Principal::new(
+                AccountId::new(String::from("a")),
+                KeyId::new(String::from("k")),
+            )
         });
         core::future::ready(Ok(principal))
     }
@@ -40,10 +42,7 @@ impl ApiKeys for Stub {
         &self,
         key: &KeyId,
     ) -> impl Future<Output = Result<Option<KeyLimit>, Self::Error>> + Send {
-        let limit = (key.0 == "k").then_some(KeyLimit {
-            spend: None,
-            requests_per_minute: None,
-        });
+        let limit = (key.0 == "k").then_some(KeyLimit::new(None, None));
         core::future::ready(Ok(limit))
     }
 }
@@ -54,10 +53,10 @@ fn api_keys_are_async() {
     assert_eq!(poll_once(keys.authenticate("x")), Some(Ok(None)));
     assert_eq!(
         poll_once(keys.authenticate("k")),
-        Some(Ok(Some(Principal {
-            account: AccountId::new(String::from("a")),
-            key: KeyId::new(String::from("k")),
-        })))
+        Some(Ok(Some(Principal::new(
+            AccountId::new(String::from("a")),
+            KeyId::new(String::from("k"))
+        ))))
     );
     assert_eq!(
         poll_once(keys.limit(&KeyId::new(String::from("x")))),
@@ -65,10 +64,7 @@ fn api_keys_are_async() {
     );
     assert_eq!(
         poll_once(keys.limit(&KeyId::new(String::from("k")))),
-        Some(Ok(Some(KeyLimit {
-            spend: None,
-            requests_per_minute: None,
-        })))
+        Some(Ok(Some(KeyLimit::new(None, None))))
     );
 }
 
@@ -103,7 +99,7 @@ fn rate_limiter_is_async() {
         admitted: Cell::new(0),
     };
     let key = KeyId::new(String::from("k"));
-    let limit = RequestsPerMinute(2);
+    let limit = RequestsPerMinute::new(2);
     let now = UnixMillis::new(1);
     assert_eq!(
         poll_once(limiter.admit(&key, limit, now)),
@@ -156,18 +152,18 @@ fn issued_for(id: u32) -> IssuedKey {
     } else {
         format!("k{id}")
     };
-    IssuedKey {
-        key: KeyId::new(id.to_string()),
-        plaintext: KeyPlaintext(plaintext),
-        prefix: KeyPrefix(String::from("p")),
-    }
+    IssuedKey::new(
+        KeyId::new(id.to_string()),
+        KeyPlaintext::new(plaintext),
+        KeyPrefix::new(String::from("p")),
+    )
 }
 
 fn principal_for(id: u32) -> Principal {
-    Principal {
-        account: AccountId::new(String::from("a")),
-        key: KeyId::new(id.to_string()),
-    }
+    Principal::new(
+        AccountId::new(String::from("a")),
+        KeyId::new(id.to_string()),
+    )
 }
 
 fn account() -> AccountId {
@@ -233,10 +229,7 @@ impl ApiKeys for Lifecycle {
             Ok(records) => {
                 let found = records.iter().find_map(|record| {
                     (record.plaintext == key && record.activity == Activity::Active).then(|| {
-                        Principal {
-                            account: AccountId::new(String::from("a")),
-                            key: record.key.clone(),
-                        }
+                        Principal::new(AccountId::new(String::from("a")), record.key.clone())
                     })
                 });
                 Ok(found)
@@ -255,10 +248,7 @@ impl ApiKeys for Lifecycle {
                 let limit = records
                     .iter()
                     .any(|record| record.key == *key)
-                    .then_some(KeyLimit {
-                        spend: None,
-                        requests_per_minute: None,
-                    });
+                    .then_some(KeyLimit::new(None, None));
                 Ok(limit)
             }
             Err(_) => Err(()),

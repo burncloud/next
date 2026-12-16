@@ -27,11 +27,11 @@ impl Catalog for Exact {
         model: &ModelId,
     ) -> impl Future<Output = Result<ModelRoute, CatalogError<Self::Error>>> + Send {
         let route = if model.0 == "gpt-4o-mini" {
-            Ok(ModelRoute {
-                model: model.clone(),
-                channel: ChannelId::new(String::from("ch-openai")),
-                upstream_model: model.clone(),
-            })
+            Ok(ModelRoute::new(
+                model.clone(),
+                ChannelId::new(String::from("ch-openai")),
+                model.clone(),
+            ))
         } else {
             Err(CatalogError::Rejected(CatalogRejection::UnknownModel))
         };
@@ -51,11 +51,11 @@ fn lookup_returns_the_channel_for_an_exact_model() {
     let model = ModelId::new(String::from("gpt-4o-mini"));
     assert_eq!(
         poll_once(catalog.lookup(&model)),
-        Some(Ok(ModelRoute {
-            model: model.clone(),
-            channel: ChannelId::new(String::from("ch-openai")),
-            upstream_model: model.clone(),
-        }))
+        Some(Ok(ModelRoute::new(
+            model.clone(),
+            ChannelId::new(String::from("ch-openai")),
+            model.clone()
+        )))
     );
     assert_ne!(
         ChannelId::new(String::from("ch-openai")),
@@ -112,10 +112,12 @@ impl Listings for Exact {
         let routes = if model.0 == "gpt-4o-mini" {
             Ok(["ch-openai", "ch-azure"]
                 .into_iter()
-                .map(|channel| ModelRoute {
-                    model: model.clone(),
-                    channel: ChannelId::new(String::from(channel)),
-                    upstream_model: ModelId::new(format!("{channel}/{}", model.0)),
+                .map(|channel| {
+                    ModelRoute::new(
+                        model.clone(),
+                        ChannelId::new(String::from(channel)),
+                        ModelId::new(format!("{channel}/{}", model.0)),
+                    )
                 })
                 .collect())
         } else {
