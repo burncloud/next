@@ -19,11 +19,7 @@ fn poll_once<T>(future: impl Future<Output = T>) -> Option<T> {
     }
 }
 
-const USAGE: TokenUsage = TokenUsage {
-    input_tokens: 3,
-    cached_input_tokens: 5,
-    output_tokens: 7,
-};
+const USAGE: TokenUsage = TokenUsage::new(3, 5, 7);
 
 #[derive(Debug, PartialEq, Eq)]
 struct Meter {
@@ -50,11 +46,7 @@ impl UsageMeter for Meter {
     fn generated_usage(&self) -> Option<TokenUsage> {
         let generated = self.seen.iter().filter(|&&byte| byte != b'$').count();
         let generated = u64::try_from(generated).ok()?;
-        (generated > 0).then_some(TokenUsage {
-            input_tokens: 3,
-            cached_input_tokens: 0,
-            output_tokens: generated,
-        })
+        (generated > 0).then_some(TokenUsage::new(3, 0, generated))
     }
 
     fn finish(self) -> Result<TokenUsage, Self::Error> {
@@ -327,10 +319,7 @@ impl Adapter for Stub {
             return Err(());
         }
         Ok(Prepared {
-            limit: ModelUsage {
-                model: ModelId::new(String::from("m")),
-                tokens: USAGE,
-            },
+            limit: ModelUsage::new(ModelId::new(String::from("m")), USAGE),
             upstream_body: body.to_vec(),
             streaming: true,
             meter: Meter {
@@ -421,10 +410,7 @@ fn prepare_returns_limit_body_and_meter() {
     assert_eq!(
         prepared.map(|p| (p.limit, p.upstream_body, p.streaming)),
         Ok((
-            ModelUsage {
-                model: ModelId::new(String::from("m")),
-                tokens: USAGE,
-            },
+            ModelUsage::new(ModelId::new(String::from("m")), USAGE),
             b"{}".to_vec(),
             true,
         ))
@@ -829,13 +815,6 @@ fn meter_reports_generated_usage_when_output_was_seen() {
         failed: false,
     };
     assert_eq!(active.feed(b"abc"), Ok(()));
-    assert_eq!(
-        active.generated_usage(),
-        Some(TokenUsage {
-            input_tokens: 3,
-            cached_input_tokens: 0,
-            output_tokens: 3,
-        })
-    );
+    assert_eq!(active.generated_usage(), Some(TokenUsage::new(3, 0, 3)));
     assert_eq!(active.finish(), Err(()));
 }
