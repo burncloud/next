@@ -2,6 +2,7 @@ use kernel::model::{AccountId, KeyId, Money};
 
 /// 密钥消费限额的统计周期。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LimitPeriod {
     /// 密钥全生命周期累计限额。
     Lifetime,
@@ -13,6 +14,7 @@ pub enum LimitPeriod {
 
 /// 密钥的消费金额上限与统计周期。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct SpendLimit {
     /// 周期内允许消费的最大金额。
     pub amount: Money,
@@ -30,6 +32,7 @@ impl SpendLimit {
 
 /// 密钥每分钟允许通过的最大请求数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct RequestsPerMinute(pub u32);
 
 impl RequestsPerMinute {
@@ -42,6 +45,7 @@ impl RequestsPerMinute {
 
 /// 限流器对单次请求的准入判定结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Admission {
     /// 允许放行并计入窗口计数。
     Allowed,
@@ -51,6 +55,7 @@ pub enum Admission {
 
 /// 单把 API Key 配置的限额集合。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct KeyLimit {
     /// 可选的消费金额限额。
     pub spend: Option<SpendLimit>,
@@ -74,6 +79,7 @@ impl KeyLimit {
 
 /// 鉴权通过后的调用主体。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Principal {
     /// 归属账户标识。
     pub account: AccountId,
@@ -91,6 +97,7 @@ impl Principal {
 
 /// 完整密钥明文。只出现在 `IssuedKey` 里，调用方只有这一次能看到它。故意不实现 `Debug`，防止明文进日志。
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeyPlaintext(pub String);
 
 impl KeyPlaintext {
@@ -103,6 +110,7 @@ impl KeyPlaintext {
 
 /// 展示用前缀，不是完整密钥。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct KeyPrefix(pub String);
 
 impl KeyPrefix {
@@ -115,6 +123,7 @@ impl KeyPrefix {
 
 /// 存储用的密钥哈希。不是完整明文。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct KeyHash(pub String);
 
 impl KeyHash {
@@ -127,6 +136,7 @@ impl KeyHash {
 
 /// 发 key 的一次性结果。完整明文只在 `plaintext` 里出现这一次。故意不实现 `Debug`，防止明文进日志。
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IssuedKey {
     /// 新签发的密钥标识。
     pub key: KeyId,
@@ -150,6 +160,7 @@ impl IssuedKey {
 
 /// 存储侧可见的密钥材料，只有 `KeyId`、哈希和展示用前缀，没有完整明文。实现不得把完整明文写入存储。哈希算法和编码不在本契约里规定。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct StoredKey {
     /// 密钥标识。
     pub key: KeyId,
@@ -170,6 +181,7 @@ impl StoredKey {
 use kernel::model::UnixMillis;
 
 /// 仅由受信入口生成。不得记录口令或复用验证凭据。
+#[non_exhaustive]
 pub struct Registration {
     /// 规范化登录名。
     pub login: String,
@@ -192,6 +204,7 @@ impl Registration {
 }
 
 /// 登录输入。验证材料不得进入诊断输出。
+#[non_exhaustive]
 pub struct Authentication {
     /// 规范化标识。
     pub login: String,
@@ -215,6 +228,7 @@ impl Authentication {
 
 /// 每个会话只供一个入口。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Audience {
     /// 客户。
     Customer,
@@ -225,6 +239,7 @@ pub enum Audience {
 }
 
 /// 仅登录响应交付一次，服务端按不可逆摘要验证。
+#[non_exhaustive]
 pub struct SessionSecret {
     /// 随机令牌。
     pub opaque: Vec<u8>,
@@ -239,6 +254,7 @@ impl SessionSecret {
 }
 
 /// 可信入口核实来源和防伪绑定，拒绝跨入口重放。
+#[non_exhaustive]
 pub struct SessionCheck {
     /// 当前凭据。
     pub session: SessionSecret,
@@ -270,6 +286,7 @@ impl SessionCheck {
 
 /// 账户状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AccountState {
     /// 等待钱包完成。
     Provisioning,
@@ -281,6 +298,7 @@ pub enum AccountState {
 
 /// 由认证服务解析，不能从请求体授予权限。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Membership {
     /// 用户标识。
     pub user: String,
@@ -316,6 +334,7 @@ impl Membership {
 
 /// 操作授权范围。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Capability {
     /// 查看。
     View,
@@ -341,6 +360,7 @@ pub enum Capability {
 
 /// 不可跨账户或跨操作复用，执行时重查授权版本。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Authorization {
     /// 受信端签发的授权记录号。使用时回查原会话、入口、有效期、授权版本、目标及动作，禁止根据传入字段直接授权。
     pub grant_id: String,
@@ -376,6 +396,7 @@ impl Authorization {
 
 /// 登录或授权事件。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AccessRecord {
     /// 未认证时可缺失。
     pub operator: Option<String>,

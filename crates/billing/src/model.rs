@@ -11,10 +11,11 @@ pub const DEFAULT_USD_OVERDRAFT_LIMIT: u64 = 5_000_000_000;
 ///
 /// ```
 /// use billing::model::TokenUsage;
-/// let normalized = TokenUsage { input_tokens: 40, cached_input_tokens: 60, output_tokens: 8 };
+/// let normalized = TokenUsage::new(40, 60, 8);
 /// assert_eq!(normalized.input_tokens + normalized.cached_input_tokens, 100);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TokenUsage {
     /// 不含缓存命中的输入 token。
     pub input_tokens: u64,
@@ -38,6 +39,7 @@ impl TokenUsage {
 
 /// 带模型标识的 token 用量，用于按模型查价计费。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ModelUsage {
     /// 模型标识。
     pub model: ModelId,
@@ -55,6 +57,7 @@ impl ModelUsage {
 
 /// 复式记账分录的借贷方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Direction {
     /// 借方。
     Debit,
@@ -64,6 +67,7 @@ pub enum Direction {
 
 /// `Revenue` 和 `Funding` 不带账户，表示平台外部的对手方。一笔入账写两条金额相等的分录：借 `Funding`、贷 `Available(account)`，`reference` 都是同一个 `EntryRef::Credit`，`key` 为 `None`。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LedgerAccount {
     /// 某账户的可用余额科目。
     Available(AccountId),
@@ -77,6 +81,7 @@ pub enum LedgerAccount {
 
 /// 分录关联的业务单据引用。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum EntryRef {
     /// 关联推理请求号。
     Request(RequestId),
@@ -86,6 +91,7 @@ pub enum EntryRef {
 
 /// 复式账本中的一条单边分录。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Entry {
     /// 关联的业务单据引用。
     pub reference: EntryRef,
@@ -132,6 +138,7 @@ impl Entry {
 /// `cost` 和 `selling` 是该版本里的进价和售价，必须与版本上的字段一致；售价约定为进价加百分之五，由实现仓库写入，本类型不计算。
 /// `at` 是请求到达时刻，不是结算时刻。必须与 `Quoted::version` 给出的版本一致：`channel`、`model`、`price`、`cost`、`selling` 都取自该版本。`cost` 与 `selling` 的六项单价币种都必须是 `USD`，且 `at` 与六项单价不得超过 `i64::MAX`。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct PricingBasis {
     /// 实际提供响应的渠道标识。
     pub channel: ChannelId,
@@ -175,6 +182,7 @@ impl PricingBasis {
 
 /// 冻结准入时检查的密钥消费限额窗口与上限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct KeyCap {
     /// 限额统计起始时刻。
     pub since: UnixMillis,
@@ -192,6 +200,7 @@ impl KeyCap {
 
 /// 钱包为这一次冻结生成的归属令牌。每次成功的 `Wallet::hold` 返回一个新值。调用方只把它原样交还给 `settle` 和 `release`。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct HoldId(pub String);
 
 impl HoldId {
@@ -204,6 +213,7 @@ impl HoldId {
 
 /// 一笔尚未结算、也尚未释放的冻结。`hold` 是 `Wallet::hold` 当时返回的 `HoldId`，不是 `key`。调用方把它原样交给 `settle` 或 `release`。`created_at` 是冻结写入时的时刻。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct PendingHold {
     /// 该笔冻结的归属令牌。
     pub hold: HoldId,
@@ -243,6 +253,7 @@ impl PendingHold {
 
 /// 开户结果。同一账户同一币种再开一次是 `AlreadyOpen`，余额不变，也不写账本行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Opened {
     /// 首次开户，新建了余额为 0 的余额行。
     Created,
@@ -252,6 +263,7 @@ pub enum Opened {
 
 /// 入账结果。同一账户、同一 `CreditId`、同一金额再入一次是 `AlreadyApplied`，不再追加分录。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Credited {
     /// 首次入账生效并追加了复式分录。
     Applied,
@@ -261,6 +273,7 @@ pub enum Credited {
 
 /// 官网价版本标识。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct OfficialPriceVersionId(pub String);
 
 impl OfficialPriceVersionId {
@@ -273,6 +286,7 @@ impl OfficialPriceVersionId {
 
 /// 渠道折扣版本标识。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct DiscountVersionId(pub String);
 
 impl DiscountVersionId {
@@ -285,6 +299,7 @@ impl DiscountVersionId {
 
 /// 售价版本标识。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct SellingPriceVersionId(pub String);
 
 impl SellingPriceVersionId {
@@ -297,6 +312,7 @@ impl SellingPriceVersionId {
 
 /// 版本来源。只有名字，不含抓取原文、上游地址或密钥。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct VersionOrigin(pub String);
 
 impl VersionOrigin {
@@ -309,6 +325,7 @@ impl VersionOrigin {
 
 /// 整数折扣比例，`numerator / denominator`。不规定取整。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct DiscountRatio {
     /// 折扣比例分子。
     pub numerator: u64,
@@ -329,6 +346,7 @@ impl DiscountRatio {
 
 /// 折扣范围。`Model` 只覆盖该模型，`Channel` 覆盖该渠道全部模型。两者是不同的查询键，互不回退。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DiscountScope {
     /// 仅作用于指定模型。
     Model(ModelId),
@@ -338,6 +356,7 @@ pub enum DiscountScope {
 
 /// 与 `TokenUsage` 对齐的三类 token 单价。每项都是每百万 token 的价格，金额是 `Money` 的整数最小单位，币种是 `USD`，不用浮点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TokenPrices {
     /// 不含缓存命中的输入 token 单价，每百万 token。
     pub input: Money,
@@ -361,6 +380,7 @@ impl TokenPrices {
 
 /// 官网价版本。查询键是（`platform`，`model`）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct OfficialPriceVersion {
     /// 官网价版本标识。
     pub id: OfficialPriceVersionId,
@@ -400,6 +420,7 @@ impl OfficialPriceVersion {
 
 /// 渠道折扣版本。查询键是（`channel`，`scope`）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct DiscountVersion {
     /// 折扣版本标识。
     pub id: DiscountVersionId,
@@ -441,6 +462,7 @@ impl DiscountVersion {
 /// 售价约定每一项都是进价加百分之五；本契约不计算、不取整，由实现仓库在生成版本时写入。
 /// 官网价版本和折扣版本只作来源追溯，不在这里相乘。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct SellingPriceVersion {
     /// 售价版本标识。
     pub id: SellingPriceVersionId,
@@ -492,6 +514,7 @@ use kernel::model::Period;
 
 /// 原始用量依据。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UsageSource {
     /// 可信供应商回执号。
     Supplier(String),
@@ -503,6 +526,7 @@ pub enum UsageSource {
 
 /// 与原冻结唯一关联的用量快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UsageRecord {
     /// 原始冻结。
     pub reservation: PendingHold,
@@ -534,6 +558,7 @@ impl UsageRecord {
 
 /// 仅允许已授权的账户。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BillQuery {
     /// 账户。
     pub account: AccountId,
@@ -565,6 +590,7 @@ impl BillQuery {
 
 /// 核账视图，不能通过此接口修改分录。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BillPage {
     /// 账本分录。
     pub entries: Vec<Entry>,
@@ -582,6 +608,7 @@ impl BillPage {
 
 /// 差额原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Difference {
     /// 无本地匹配。
     Unmatched,
@@ -601,6 +628,7 @@ pub enum Difference {
 
 /// 核账对象按真实来源描述，不为未匹配的供应商账单捏造本地请求号。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReconcileTarget {
     /// 可定位的本地单据。
     Local(EntryRef),
@@ -614,6 +642,7 @@ pub enum ReconcileTarget {
 
 /// 单笔未决差异。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Discrepancy {
     /// 账户。
     pub account: AccountId,
@@ -645,6 +674,7 @@ impl Discrepancy {
 
 /// 外部账单行只读输入。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InvoiceLine {
     /// 渠道。
     pub channel: ChannelId,
@@ -684,6 +714,7 @@ impl InvoiceLine {
 
 /// 只允许精确匹配。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PriceTarget {
     /// 官网平台。
     pub platform: PlatformId,
@@ -715,6 +746,7 @@ impl PriceTarget {
 
 /// 交易快照来源。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PriceLineage {
     /// 原官网版本。
     pub official: OfficialPriceVersion,
@@ -746,6 +778,7 @@ impl PriceLineage {
 
 /// 待检查的来源，不能把缺失折扣视为采购事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PriceInput {
     /// 官网报价。
     Official(OfficialPriceVersion),
@@ -755,6 +788,7 @@ pub enum PriceInput {
 
 /// 审核决定。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PriceReview {
     /// 接受候选。
     Accept,
@@ -764,6 +798,7 @@ pub enum PriceReview {
 
 /// 更新结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RefreshResult {
     /// 已发布。
     Published(SellingPriceVersionId),
