@@ -328,7 +328,7 @@ impl Adapter for Stub {
         }
         Ok(Prepared {
             limit: ModelUsage {
-                model: ModelId(String::from("m")),
+                model: ModelId::new(String::from("m")),
                 tokens: USAGE,
             },
             upstream_body: body.to_vec(),
@@ -422,7 +422,7 @@ fn prepare_returns_limit_body_and_meter() {
         prepared.map(|p| (p.limit, p.upstream_body, p.streaming)),
         Ok((
             ModelUsage {
-                model: ModelId(String::from("m")),
+                model: ModelId::new(String::from("m")),
                 tokens: USAGE,
             },
             b"{}".to_vec(),
@@ -464,7 +464,7 @@ fn meter_without_end_marker_fails() {
 }
 
 fn channel(name: &str) -> ChannelId {
-    ChannelId(String::from(name))
+    ChannelId::new(String::from(name))
 }
 
 struct Ranker;
@@ -558,10 +558,7 @@ fn candidate(
 ) -> ChannelCandidate {
     ChannelCandidate {
         channel: channel(name),
-        price: Money {
-            currency: Currency::Usd,
-            minor_units: price,
-        },
+        price: Money::new(Currency::Usd, price),
         metrics: ChannelMetrics {
             requests,
             failures,
@@ -577,7 +574,12 @@ fn rank(customer: CustomerType, candidates: &[ChannelCandidate]) -> Vec<String> 
         output_tokens_per_second: Some(50),
     };
     Ranker
-        .rank(customer, &ModelId(String::from("m")), candidates, &averages)
+        .rank(
+            customer,
+            &ModelId::new(String::from("m")),
+            candidates,
+            &averages,
+        )
         .into_iter()
         .map(|id| id.0)
         .collect()
@@ -670,7 +672,7 @@ fn rank_puts_missing_metrics_last_and_breaks_ties_by_channel_id() {
 #[test]
 fn rewrite_model_changes_only_the_model_and_failures_are_classified() {
     let stub = Stub;
-    let upstream = ModelId(String::from("vendor/m"));
+    let upstream = ModelId::new(String::from("vendor/m"));
     assert_eq!(
         stub.rewrite_model(br#"{"model":"m","stream":true}"#, &upstream),
         Ok(br#"{"model":"vendor/m","stream":true}"#.to_vec())
@@ -692,7 +694,7 @@ fn rewrite_model_changes_only_the_model_and_failures_are_classified() {
 #[test]
 fn rewrite_model_handles_braces_in_strings_and_json_whitespace() {
     let stub = Stub;
-    let upstream = ModelId(String::from("vendor/m"));
+    let upstream = ModelId::new(String::from("vendor/m"));
     assert_eq!(
         stub.rewrite_model(br#"{"prompt":"{","model":"m"}"#, &upstream),
         Ok(br#"{"prompt":"{","model":"vendor/m"}"#.to_vec())
@@ -736,7 +738,7 @@ fn rewrite_model_handles_braces_in_strings_and_json_whitespace() {
 #[test]
 fn rewrite_model_matches_json_escaped_model_key() {
     let stub = Stub;
-    let upstream = ModelId(String::from("vendor/m"));
+    let upstream = ModelId::new(String::from("vendor/m"));
     assert_eq!(
         stub.rewrite_model(br#"{"\u006dodel":"m","stream":true}"#, &upstream),
         Ok(br#"{"\u006dodel":"vendor/m","stream":true}"#.to_vec())
@@ -774,7 +776,7 @@ fn rewrite_model_matches_json_escaped_model_key() {
 #[test]
 fn rewrite_model_rejects_unclosed_or_malformed_object() {
     let stub = Stub;
-    let upstream = ModelId(String::from("vendor/m"));
+    let upstream = ModelId::new(String::from("vendor/m"));
     assert_eq!(stub.rewrite_model(br#"{"model":"m""#, &upstream), Err(()));
     assert_eq!(
         stub.rewrite_model(br#"{"model":"m","stream":true"#, &upstream),
@@ -799,14 +801,14 @@ fn rewrite_model_rejects_unclosed_or_malformed_object() {
 fn rewrite_model_escapes_replacement_model_as_json_string() {
     let stub = Stub;
     let body = br#"{"model":"m","stream":true}"#;
-    let special = ModelId(String::from("vendor/\"m\"\\n\n\t\r\x08\x0c\x01"));
+    let special = ModelId::new(String::from("vendor/\"m\"\\n\n\t\r\x08\x0c\x01"));
     let expected = br#"{"model":"vendor/\"m\"\\n\n\t\r\b\f\u0001","stream":true}"#;
     assert_eq!(stub.rewrite_model(body, &special), Ok(expected.to_vec()));
     assert_eq!(
-        stub.rewrite_model(expected, &ModelId(String::from("plain"))),
+        stub.rewrite_model(expected, &ModelId::new(String::from("plain"))),
         Ok(br#"{"model":"plain","stream":true}"#.to_vec())
     );
-    let utf8_model = ModelId(String::from("渠道/模型"));
+    let utf8_model = ModelId::new(String::from("渠道/模型"));
     assert_eq!(
         stub.rewrite_model(body, &utf8_model),
         Ok(r#"{"model":"渠道/模型","stream":true}"#.as_bytes().to_vec())

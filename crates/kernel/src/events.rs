@@ -13,3 +13,15 @@ pub struct ChannelAttemptFailed<'a> {
     /// 失败发生的 UTC 毫秒时间。
     pub at: UnixMillis,
 }
+
+impl<'a> ChannelAttemptFailed<'a> {
+    /// 用调用方提供的字段构造记录，保持原值。
+    #[must_use]
+    pub const fn new(request: &'a RequestId, channel: &'a ChannelId, at: UnixMillis) -> Self {
+        Self {
+            request,
+            channel,
+            at,
+        }
+    }
+}

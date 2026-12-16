@@ -112,16 +112,13 @@ fn gateway_is_async_and_streams() {
 
 #[test]
 fn events_carry_account_and_actual_cost() {
-    let held = Money {
-        currency: Currency::Usd,
-        minor_units: 10,
-    };
+    let held = Money::new(Currency::Usd, 10);
     let unreadable = UsageUnreadable {
-        request: RequestId(String::from("r")),
-        account: AccountId(String::from("a")),
-        key: KeyId(String::from("k")),
+        request: RequestId::new(String::from("r")),
+        account: AccountId::new(String::from("a")),
+        key: KeyId::new(String::from("k")),
         held,
-        at: UnixMillis(1),
+        at: UnixMillis::new(1),
     };
     let capped = SettlementCapped {
         request: unreadable.request.clone(),
@@ -129,15 +126,12 @@ fn events_carry_account_and_actual_cost() {
         key: unreadable.key.clone(),
         held,
         actual: ActualCost::Overflow,
-        at: UnixMillis(2),
+        at: UnixMillis::new(2),
     };
     assert_eq!(capped.account, unreadable.account);
     assert_ne!(
         capped.actual,
-        ActualCost::Priced(Money {
-            currency: Currency::Usd,
-            minor_units: 11,
-        })
+        ActualCost::Priced(Money::new(Currency::Usd, 11))
     );
     let ratio = UsageUnreadableRatio {
         decided: 100,
@@ -145,14 +139,14 @@ fn events_carry_account_and_actual_cost() {
         window: 100,
         ratio_num: 1,
         ratio_den: 100,
-        at: UnixMillis(3),
+        at: UnixMillis::new(3),
     };
     let failed = MeterFailed {
         request: unreadable.request.clone(),
         account: unreadable.account.clone(),
         key: unreadable.key.clone(),
         held,
-        at: UnixMillis(4),
+        at: UnixMillis::new(4),
     };
     let fault = Fault {
         stage: Stage::Prices,
@@ -167,8 +161,8 @@ fn events_carry_account_and_actual_cost() {
         account: unreadable.account.clone(),
         key: unreadable.key.clone(),
         held,
-        created_at: UnixMillis(1),
-        released_at: UnixMillis(86_400_002),
+        created_at: UnixMillis::new(1),
+        released_at: UnixMillis::new(86_400_002),
     };
     let report = Reporter;
     report.usage_unreadable(&unreadable);
@@ -206,10 +200,7 @@ impl Pricing for Prices {
         else {
             return Err(());
         };
-        Ok(Money {
-            currency: Currency::Usd,
-            minor_units: units,
-        })
+        Ok(Money::new(Currency::Usd, units))
     }
 }
 
@@ -256,7 +247,7 @@ impl RequestIds for Ids {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let id = *guard;
         *guard = id.saturating_add(1);
-        RequestId(id.to_string())
+        RequestId::new(id.to_string())
     }
 }
 
@@ -318,7 +309,7 @@ impl Report for Reporter {
 
 fn usage(model: &str, input_tokens: u64) -> ModelUsage {
     ModelUsage {
-        model: ModelId(String::from(model)),
+        model: ModelId::new(String::from(model)),
         tokens: TokenUsage {
             input_tokens,
             cached_input_tokens: 0,
@@ -329,9 +320,9 @@ fn usage(model: &str, input_tokens: u64) -> ModelUsage {
 
 #[test]
 fn missing_or_zero_price_is_rejected() {
-    let channel = ChannelId(String::from("ch-a"));
-    let model = ModelId(String::from("m"));
-    let at = UnixMillis(7);
+    let channel = ChannelId::new(String::from("ch-a"));
+    let model = ModelId::new(String::from("m"));
+    let at = UnixMillis::new(7);
     assert!(matches!(
         poll_once(Source(true).snapshot(&channel, &model, at)),
         Some(Err(()))
@@ -345,10 +336,7 @@ fn missing_or_zero_price_is_rejected() {
     assert!(prices.price(&usage("m", 0)).is_err());
     assert_eq!(
         prices.price(&usage("m", 3)),
-        Ok(Money {
-            currency: Currency::Usd,
-            minor_units: 3,
-        })
+        Ok(Money::new(Currency::Usd, 3))
     );
 }
 
@@ -361,20 +349,17 @@ fn request_ids_do_not_repeat_and_spawn_finishes() {
 }
 
 fn usd(minor_units: u64) -> Money {
-    Money {
-        currency: Currency::Usd,
-        minor_units,
-    }
+    Money::new(Currency::Usd, minor_units)
 }
 
 fn hold(id: &str, account: &str, request: &str, at: u64, minor: u64) -> PendingHold {
     PendingHold {
         hold: HoldId(String::from(id)),
-        account: AccountId(String::from(account)),
-        request: RequestId(String::from(request)),
-        key: KeyId(String::from("k")),
+        account: AccountId::new(String::from(account)),
+        request: RequestId::new(String::from(request)),
+        key: KeyId::new(String::from("k")),
         amount: usd(minor),
-        created_at: UnixMillis(at),
+        created_at: UnixMillis::new(at),
     }
 }
 
@@ -405,13 +390,13 @@ fn prices(input: u64, cached: u64, output: u64) -> TokenPrices {
 
 fn basis(channel: &str) -> PricingBasis {
     PricingBasis {
-        channel: ChannelId(String::from(channel)),
-        model: ModelId(String::from("m")),
+        channel: ChannelId::new(String::from(channel)),
+        model: ModelId::new(String::from("m")),
         price: SellingPriceVersionId(String::from("sp-1")),
         cost: prices(100, 20, 40),
         selling: prices(105, 21, 42),
         customer: CustomerType::Stable,
-        at: UnixMillis(5),
+        at: UnixMillis::new(5),
     }
 }
 
@@ -744,10 +729,7 @@ fn reconciliation_keeps_the_hold_id() {
     settle_is(
         &books,
         &unreadable,
-        ReconcileQuote::Priced(Money {
-            currency: Currency::Cny,
-            minor_units: 10,
-        }),
+        ReconcileQuote::Priced(Money::new(Currency::Cny, 10)),
         Err(wallet_reject(BillingRejection::CurrencyMismatch)),
     );
     settle_is(
@@ -864,10 +846,10 @@ fn reconciliation_commits_settle_unfinished_before_wallet_storage_fault() {
 #[test]
 fn channel_failed_names_the_channel_and_why_it_was_skipped() {
     let event = ChannelFailed {
-        request: RequestId(String::from("r")),
-        channel: ChannelId(String::from("ch-a")),
+        request: RequestId::new(String::from("r")),
+        channel: ChannelId::new(String::from("ch-a")),
         failure: ChannelFailure::RateLimited,
-        at: UnixMillis(7),
+        at: UnixMillis::new(7),
     };
     Reporter.channel_failed(&event);
     assert_ne!(ChannelFailure::ConnectFailed, ChannelFailure::TimedOut);
@@ -876,18 +858,15 @@ fn channel_failed_names_the_channel_and_why_it_was_skipped() {
 #[test]
 fn router_and_runtime_share_the_kernel_channel_failure_contract() {
     let detail = ChannelFailed {
-        request: RequestId("r".into()),
-        channel: ChannelId("ch-a".into()),
+        request: RequestId::new("r".into()),
+        channel: ChannelId::new("ch-a".into()),
         failure: ChannelFailure::RateLimited,
-        at: UnixMillis(7),
+        at: UnixMillis::new(7),
     };
     let report: fn(&Reporter, &ChannelFailed) = Reporter::channel_failed;
     report(&Reporter, &detail);
-    let event = runtime::events::ChannelAttemptFailed {
-        request: &detail.request,
-        channel: &detail.channel,
-        at: detail.at,
-    };
+    let event =
+        runtime::events::ChannelAttemptFailed::new(&detail.request, &detail.channel, detail.at);
     let common: kernel::events::ChannelAttemptFailed<'_> = event;
     let observed: router::events::ChannelAttemptFailed<'_> = common;
     assert_eq!(observed.request, &detail.request);
@@ -993,9 +972,9 @@ impl Wallet for Recorder {
 
 #[test]
 fn snapshot_gives_the_basis_that_settle_receives() {
-    let channel = ChannelId(String::from("ch-b"));
-    let model = ModelId(String::from("m"));
-    let at = UnixMillis(7);
+    let channel = ChannelId::new(String::from("ch-b"));
+    let model = ModelId::new(String::from("m"));
+    let at = UnixMillis::new(7);
     let Some(Ok(quote)) = poll_once(Source(false).snapshot(&channel, &model, at)) else {
         panic!("snapshot should be ready");
     };
@@ -1015,8 +994,8 @@ fn snapshot_gives_the_basis_that_settle_receives() {
     assert_eq!((basis.customer, basis.at), (CustomerType::Stable, at));
 
     let wallet = Recorder(Mutex::new(Vec::new()));
-    let account = AccountId(String::from("a"));
-    let request = RequestId(String::from("r"));
+    let account = AccountId::new(String::from("a"));
+    let request = RequestId::new(String::from("r"));
     let hold = HoldId(String::from("h"));
     let amount = usd(3);
     assert_eq!(
