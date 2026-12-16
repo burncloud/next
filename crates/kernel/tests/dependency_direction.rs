@@ -7,7 +7,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const EDGES: [(&str, &str); 12] = [
+const EDGES: [(&str, &str); 14] = [
+    ("inference", "kernel"),
+    ("inference", "compute"),
     ("compute", "kernel"),
     ("commerce", "kernel"),
     ("commerce", "billing"),
@@ -90,7 +92,7 @@ fn rank(name: &str) -> Option<u8> {
     match name {
         "kernel" => Some(0),
         "identity" | "billing" | "supply" | "compute" => Some(1),
-        "router" | "commerce" => Some(2),
+        "router" | "commerce" | "inference" => Some(2),
         "runtime" => Some(3),
         _ => None,
     }
@@ -281,7 +283,15 @@ fn workspace_follows_direction() {
         Err(fault) => panic!("{fault}"),
     };
     for name in [
-        "compute", "commerce", "billing", "identity", "kernel", "router", "runtime", "supply",
+        "inference",
+        "compute",
+        "commerce",
+        "billing",
+        "identity",
+        "kernel",
+        "router",
+        "runtime",
+        "supply",
     ] {
         assert!(loaded.names.contains(name), "缺少 {name}");
     }
