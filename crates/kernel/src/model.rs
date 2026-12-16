@@ -11,6 +11,13 @@ pub enum Currency {
 }
 
 /// 非负整数金额，最小单位为 `10^-9` 主货币单位，不用浮点。
+///
+/// 传入浮点金额会丢失最小单位。
+///
+/// ```compile_fail,E0308
+/// use kernel::model::{Currency, Money};
+/// let _ = Money { currency: Currency::Usd, minor_units: 1.5 };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Money {
     /// 币种。
@@ -29,10 +36,24 @@ pub struct SignedMoney {
 }
 
 /// 账户标识。
+///
+/// 主体和工作负载不能互换。
+///
+/// ```compile_fail,E0308
+/// use kernel::model::{AccountId, WorkloadId};
+/// let _: AccountId = WorkloadId("x".into());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AccountId(pub String);
 
 /// 单次请求的幂等标识。
+///
+/// 同样的文本不能把充值单替换成请求号。
+///
+/// ```compile_fail,E0308
+/// use kernel::model::{CreditId, RequestId};
+/// let _: RequestId = CreditId(String::from("ref"));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestId(pub String);
 
@@ -71,4 +92,42 @@ pub enum CustomerType {
     Stable,
     /// 质量优先：按稳定性、首字延迟与输出速度选渠道，不看价格。
     Quality,
+}
+
+/// 不含密钥的节点标识。必须与租户及当前租期同时核对。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodeId(pub String);
+
+/// 一次逻辑工作负载，重派保持不变。不得用它代替请求号进行收费。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WorkloadId(pub String);
+
+/// 租约单调代次。撤销后的旧代次不能再次提交结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LeaseEpoch(pub u64);
+
+/// 工作负载归属，跨节点接管需同一账户、工作负载和更新的代次。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Assignment {
+    /// 由可信身份上下文提供的账户边界。
+    pub account: AccountId,
+    /// 原工作负载。
+    pub workload: WorkloadId,
+    /// 唯一执行节点。
+    pub node: NodeId,
+    /// 当前持有者的代次。
+    pub epoch: LeaseEpoch,
+}
+
+/// 可信清单固定的 SHA-256 内容摘要，摘要本身不证明来源可信。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ArtifactDigest(pub [u8; 32]);
+
+/// 统一按 UTC 毫秒使用左闭右开区间，入口必须拒绝起点不早于终点的范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Period {
+    /// 包含起点。
+    pub start: UnixMillis,
+    /// 不含终点。
+    pub end: UnixMillis,
 }

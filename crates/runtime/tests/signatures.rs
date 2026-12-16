@@ -874,6 +874,29 @@ fn channel_failed_names_the_channel_and_why_it_was_skipped() {
 }
 
 #[test]
+fn router_and_runtime_share_the_kernel_channel_failure_contract() {
+    let detail = ChannelFailed {
+        request: RequestId("r".into()),
+        channel: ChannelId("ch-a".into()),
+        failure: ChannelFailure::RateLimited,
+        at: UnixMillis(7),
+    };
+    let report: fn(&Reporter, &ChannelFailed) = Reporter::channel_failed;
+    report(&Reporter, &detail);
+    let event = runtime::events::ChannelAttemptFailed {
+        request: &detail.request,
+        channel: &detail.channel,
+        at: detail.at,
+    };
+    let common: kernel::events::ChannelAttemptFailed<'_> = event;
+    let observed: router::events::ChannelAttemptFailed<'_> = common;
+    assert_eq!(observed.request, &detail.request);
+    assert_eq!(observed.channel, &detail.channel);
+    assert_eq!(observed.at, detail.at);
+    assert_eq!(detail.failure, ChannelFailure::RateLimited);
+}
+
+#[test]
 fn suspended_holds_carry_the_basis_of_the_channel_that_served_them() {
     let rows = rows_of(&sample_books());
     let channels: Vec<Option<&str>> = rows
