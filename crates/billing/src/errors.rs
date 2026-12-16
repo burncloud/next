@@ -86,3 +86,28 @@ pub enum PriceVersionError<E> {
     /// 底层存储失败。
     Storage(E),
 }
+
+/// 拒绝结果不代表副作用已提交。状态不明时先按原标识核实，不能换号重放。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountingError {
+    /// 访问越界。
+    Forbidden,
+    /// 重放冲突。
+    Conflict,
+    /// 超出精度或整数范围。
+    Overflow,
+    /// 缺原始依据。
+    MissingBasis,
+    /// 不换汇。
+    CurrencyMismatch,
+    /// 非法期间或游标。
+    InvalidRange,
+    /// 读取或写入失败。
+    Unavailable,
+    /// 版本过期。
+    StaleVersion,
+    /// 未批准策略。
+    Unapproved,
+    /// 来源不可信。
+    InvalidSource,
+}
