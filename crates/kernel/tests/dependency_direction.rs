@@ -7,7 +7,12 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const EDGES: [(&str, &str); 18] = [
+const EDGES: [(&str, &str); 23] = [
+    ("interfaces", "kernel"),
+    ("interfaces", "identity"),
+    ("interfaces", "billing"),
+    ("interfaces", "supply"),
+    ("interfaces", "operations"),
     ("operations", "kernel"),
     ("trust", "kernel"),
     ("trust", "billing"),
@@ -97,7 +102,7 @@ fn rank(name: &str) -> Option<u8> {
         "kernel" => Some(0),
         "identity" | "billing" | "supply" | "compute" | "network" | "operations" => Some(1),
         "router" | "commerce" | "inference" | "trust" => Some(2),
-        "runtime" => Some(3),
+        "runtime" | "interfaces" => Some(3),
         _ => None,
     }
 }
@@ -287,6 +292,7 @@ fn workspace_follows_direction() {
         Err(fault) => panic!("{fault}"),
     };
     for name in [
+        "interfaces",
         "operations",
         "trust",
         "network",

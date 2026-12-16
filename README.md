@@ -2,7 +2,18 @@
 
 本仓库是 BurnCloud 的整体框架，只放契约签名，是模块之间的函数地图：只规定每块积木的接口（参数进、结果出），不放实现。业务实现按领域放在单独仓库。
 
-`crates/` 下六个领域：`kernel`（钱、币种、ID、渠道标识、时间、事件）、`identity`（账号、密钥、权限）、`billing`（钱包、计量、计价、套餐、账本；官网价、折扣、售价版本按时刻查询）、`supply`（渠道、模型目录）、`router`（请求入口、调度、协议适配）、`runtime`（系统组装入口、后台任务）。每个 crate 的 `src/` 只有 `lib.rs`、`model.rs`、`ports.rs`、`events.rs`、`errors.rs`。依赖单向：`runtime` → `router` → `identity` / `billing` / `supply` → `kernel`。同层不互相依赖。
+## 本地契约图
+
+`crates/` 有 13 个领域，依赖边界测试逐项检查 23 条单向依赖。各包的 `src/` 只包含 lib、model、ports、events 和 errors 五类源码。没有第三方依赖。
+
+- `kernel` 规定标识、时间、货币、事件和资源归属。`identity`、`billing`、`supply` 规定主体和权限、钱包和价格、供应和目录。
+- `router` 规定协议适配、路由和尝试观测。`runtime` 规定网关、迁移、任务、恢复和诊断。
+- `commerce` 规定合同、采购及核账。`compute`、`inference`、`network` 规定资源、部署、连接与任务归属。
+- `trust`、`operations`、`interfaces` 规定验证和审计、运维、客户及运营入口。
+
+在此目录运行 `cargo test --locked --offline --workspace`。各领域的签名和拒绝用例放在相应 crate 的 `tests/` 目录。这些声明只描述接口边界。其他仓库的固定依赖、已发行版本和运行程序不跟随本地声明自动变更。
+
+套餐、订阅、支付、站点互联与缓存亲和、Ratzilla 网页及独立桌面应用只规定技术边界。缺少已批准策略或入口能力时保持关闭。真实服务的凭据、上游协议和计费须另行核实。
 
 `.github/workflows/ci.yml` 调用 [burncloud/ci](https://github.com/burncloud/ci) 的共享工作流，用来在另一个仓库里跑出真实的检查名。
 

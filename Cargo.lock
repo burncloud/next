@@ -40,6 +40,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "interfaces"
+version = "0.11.0"
+dependencies = [
+ "billing",
+ "identity",
+ "kernel",
+ "operations",
+ "supply",
+]
+
+[[package]]
 name = "kernel"
 version = "0.11.0"
 
