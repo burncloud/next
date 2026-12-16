@@ -44,6 +44,13 @@ name = "kernel"
 version = "0.11.0"
 
 [[package]]
+name = "network"
+version = "0.11.0"
+dependencies = [
+ "kernel",
+]
+
+[[package]]
 name = "router"
 version = "0.11.0"
 dependencies = [
